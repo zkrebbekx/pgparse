@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.3.1] — 2026-12-21
+
+### Fixed
+- **Unquoted identifiers now fold to lower case, as in PostgreSQL** ([#4]).
+  The parser kept the source case of an unquoted identifier. `Deparse` then
+  quoted it to keep that case, which changed its meaning:
+  `FROM big_spenders B` became `FROM big_spenders AS "B"`, and `COUNT(*)`
+  became `"COUNT"(*)`. Now `B` is stored and deparsed as `b`. A quoted
+  identifier such as `"Users"` keeps its case. Only ASCII letters fold, as
+  PostgreSQL does for UTF-8.
+
+  **Note:** AST name fields (`Name`, `Alias`, `Schema`, column references)
+  now hold the folded name for an unquoted identifier. Code that compared
+  them with the source spelling, such as `Name == "Users"`, must compare
+  with the lower-case name.
+
+[#4]: https://github.com/zkrebbekx/pgparse/issues/4
+
 ## [1.3.0] — 2026-07-02
 
 ### Security
@@ -168,7 +186,8 @@ First stable release. The public API is now covered by Semantic Versioning.
   subqueries, set operations, window functions, the scalar expression grammar,
   and an idiomatic typed AST. No cgo, no WebAssembly runtime.
 
-[Unreleased]: https://github.com/zkrebbekx/pgparse/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/zkrebbekx/pgparse/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/zkrebbekx/pgparse/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/zkrebbekx/pgparse/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/zkrebbekx/pgparse/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/zkrebbekx/pgparse/compare/v1.1.0...v1.1.1
