@@ -2,8 +2,6 @@ package pgparse
 
 import "reflect"
 
-var nodeType = reflect.TypeOf((*Node)(nil)).Elem()
-
 // Walk traverses the AST rooted at n in depth-first, pre-order, calling fn for
 // every Node it visits (starting with n itself). If fn returns false, Walk does
 // not descend into that node's children; returning true continues into them.
@@ -26,7 +24,7 @@ func Walk(n Node, fn func(Node) bool) {
 		return
 	}
 	rv := reflect.ValueOf(n)
-	if rv.Kind() == reflect.Ptr && rv.IsNil() {
+	if rv.Kind() == reflect.Pointer && rv.IsNil() {
 		return
 	}
 	if !fn(n) {
@@ -34,7 +32,7 @@ func Walk(n Node, fn func(Node) bool) {
 	}
 	// Scan the node's underlying value for descendant nodes, without revisiting
 	// n itself.
-	if rv.Kind() == reflect.Ptr {
+	if rv.Kind() == reflect.Pointer {
 		rv = rv.Elem()
 	}
 	walkScan(rv, fn)
@@ -42,13 +40,13 @@ func Walk(n Node, fn func(Node) bool) {
 
 // asNode returns v as a Node if it concretely implements Node and is non-nil.
 func asNode(v reflect.Value) (Node, bool) {
-	if !v.IsValid() || !v.CanInterface() || !v.Type().Implements(nodeType) {
+	if !v.IsValid() || !v.CanInterface() || !v.Type().Implements(reflect.TypeFor[Node]()) {
 		return nil, false
 	}
-	if v.Kind() == reflect.Ptr && v.IsNil() {
+	if v.Kind() == reflect.Pointer && v.IsNil() {
 		return nil, false
 	}
-	nd, ok := v.Interface().(Node)
+	nd, ok := reflect.TypeAssert[Node](v)
 	return nd, ok && nd != nil
 }
 
@@ -56,7 +54,7 @@ func asNode(v reflect.Value) (Node, bool) {
 // each one it finds (which invokes fn and recurses).
 func walkScan(v reflect.Value, fn func(Node) bool) {
 	switch v.Kind() {
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if v.IsNil() {
 			return
 		}

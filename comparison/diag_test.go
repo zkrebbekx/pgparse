@@ -1,11 +1,12 @@
 package comparison
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,7 +27,7 @@ func TestRegressFailures(t *testing.T) {
 	sample := map[string]string{}
 	var fails int
 	for _, file := range files {
-		raw, _ := os.ReadFile(file)
+		raw, _ := os.ReadFile(filepath.Clean(file))
 		stmts, err := pgquery.SplitWithScanner(string(raw), true)
 		if err != nil {
 			continue
@@ -64,7 +65,7 @@ func TestRegressFailures(t *testing.T) {
 	for k, n := range reason {
 		list = append(list, kv{k, n})
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].n > list[j].n })
+	slices.SortFunc(list, func(a, b kv) int { return cmp.Compare(b.n, a.n) })
 	t.Logf("total failing statements: %d", fails)
 	for i, e := range list {
 		if i >= 30 {

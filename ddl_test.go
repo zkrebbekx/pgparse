@@ -21,7 +21,7 @@ func TestCreateTable(t *testing.T) {
 			s, err := ParseOne(sql)
 			Convey("Then the table, columns, and constraints are modelled", func() {
 				So(err, ShouldBeNil)
-				ct := s.(*CreateTableStmt)
+				ct := as[*CreateTableStmt](s)
 				So(ct.IfNotExists, ShouldBeTrue)
 				So(ct.Table.Schema, ShouldEqual, "app")
 				So(ct.Table.Name, ShouldEqual, "users")
@@ -42,7 +42,7 @@ func TestCreateTable(t *testing.T) {
 			s, err := ParseOne("SELECT key, type, view, constraint FROM t")
 			Convey("Then they remain valid identifiers (not keywords)", func() {
 				So(err, ShouldBeNil)
-				So(len(s.(*SelectStmt).Columns), ShouldEqual, 4)
+				So(len(as[*SelectStmt](s).Columns), ShouldEqual, 4)
 			})
 		})
 	})
@@ -54,7 +54,7 @@ func TestCreateViewIndexDrop(t *testing.T) {
 			s, err := ParseOne("CREATE OR REPLACE VIEW v (a, b) AS SELECT x, y FROM t WHERE x > 0")
 			Convey("Then replace, columns, and the select are captured", func() {
 				So(err, ShouldBeNil)
-				v := s.(*CreateViewStmt)
+				v := as[*CreateViewStmt](s)
 				So(v.OrReplace, ShouldBeTrue)
 				So(v.Columns, ShouldResemble, []string{"a", "b"})
 				So(v.Select, ShouldNotBeNil)
@@ -67,7 +67,7 @@ func TestCreateViewIndexDrop(t *testing.T) {
 			s, err := ParseOne("CREATE UNIQUE INDEX idx ON t USING btree (a, lower(b) DESC) WHERE a IS NOT NULL")
 			Convey("Then uniqueness, method, columns, and predicate are captured", func() {
 				So(err, ShouldBeNil)
-				ix := s.(*CreateIndexStmt)
+				ix := as[*CreateIndexStmt](s)
 				So(ix.Unique, ShouldBeTrue)
 				So(ix.Using, ShouldEqual, "btree")
 				So(len(ix.Columns), ShouldEqual, 2)
@@ -82,7 +82,7 @@ func TestCreateViewIndexDrop(t *testing.T) {
 			s, err := ParseOne("DROP TABLE IF EXISTS a, b CASCADE")
 			Convey("Then the object, names, and flags are captured", func() {
 				So(err, ShouldBeNil)
-				d := s.(*DropStmt)
+				d := as[*DropStmt](s)
 				So(d.Object, ShouldEqual, "TABLE")
 				So(d.IfExists, ShouldBeTrue)
 				So(len(d.Names), ShouldEqual, 2)
@@ -105,7 +105,7 @@ func TestAlterTable(t *testing.T) {
 			s, err := ParseOne(sql)
 			Convey("Then each action is modelled in order", func() {
 				So(err, ShouldBeNil)
-				at := s.(*AlterTableStmt)
+				at := as[*AlterTableStmt](s)
 				So(len(at.Actions), ShouldEqual, 6)
 				So(at.Actions[0].Kind, ShouldEqual, AlterAddColumn)
 				So(at.Actions[1].Kind, ShouldEqual, AlterDropColumn)

@@ -22,6 +22,7 @@ type ColumnDef struct {
 // ColumnConstraintKind enumerates per-column constraints.
 type ColumnConstraintKind uint8
 
+// The column constraint kinds.
 const (
 	ColConstraintNotNull ColumnConstraintKind = iota
 	ColConstraintNull
@@ -45,6 +46,7 @@ type ColumnConstraint struct {
 // TableConstraintKind enumerates table-level constraints.
 type TableConstraintKind uint8
 
+// The table constraint kinds.
 const (
 	TableConstraintPrimaryKey TableConstraintKind = iota
 	TableConstraintUnique
@@ -108,6 +110,7 @@ type AlterTableStmt struct {
 // AlterActionKind enumerates ALTER TABLE actions.
 type AlterActionKind uint8
 
+// The ALTER TABLE action kinds.
 const (
 	AlterAddColumn AlterActionKind = iota
 	AlterDropColumn

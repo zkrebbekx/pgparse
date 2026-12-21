@@ -13,15 +13,15 @@ func TestSelect(t *testing.T) {
 			s, err := ParseOne("SELECT id, name AS n FROM users WHERE id = $1 ORDER BY name DESC LIMIT 10")
 			Convey("Then the AST reflects each clause", func() {
 				So(err, ShouldBeNil)
-				sel := s.(*SelectStmt)
+				sel := as[*SelectStmt](s)
 				So(len(sel.Columns), ShouldEqual, 2)
 				So(sel.Columns[1].Alias, ShouldEqual, "n")
 				So(len(sel.From), ShouldEqual, 1)
-				So(sel.From[0].(*TableName).Name, ShouldEqual, "users")
+				So(as[*TableName](sel.From[0]).Name, ShouldEqual, "users")
 				So(sel.Where, ShouldHaveSameTypeAs, &BinaryExpr{})
 				So(len(sel.OrderBy), ShouldEqual, 1)
 				So(sel.OrderBy[0].Desc, ShouldBeTrue)
-				So(sel.Limit.(*Literal).Val, ShouldEqual, "10")
+				So(as[*Literal](sel.Limit).Val, ShouldEqual, "10")
 			})
 		})
 	})
@@ -31,7 +31,7 @@ func TestSelect(t *testing.T) {
 			s, err := ParseOne("SELECT *")
 			Convey("Then a single star item is produced", func() {
 				So(err, ShouldBeNil)
-				So(s.(*SelectStmt).Columns[0].Star, ShouldBeTrue)
+				So(as[*SelectStmt](s).Columns[0].Star, ShouldBeTrue)
 			})
 		})
 	})
@@ -40,10 +40,10 @@ func TestSelect(t *testing.T) {
 		Convey("When parsed", func() {
 			s, _ := ParseOne("SELECT * FROM a JOIN b ON a.id = b.a_id")
 			Convey("Then a JoinExpr is built with both sides", func() {
-				j := s.(*SelectStmt).From[0].(*JoinExpr)
+				j := as[*JoinExpr](as[*SelectStmt](s).From[0])
 				So(j.Kind, ShouldEqual, JoinInner)
-				So(j.Left.(*TableName).Name, ShouldEqual, "a")
-				So(j.Right.(*TableName).Name, ShouldEqual, "b")
+				So(as[*TableName](j.Left).Name, ShouldEqual, "a")
+				So(as[*TableName](j.Right).Name, ShouldEqual, "b")
 				So(j.On, ShouldNotBeNil)
 			})
 		})
@@ -53,7 +53,7 @@ func TestSelect(t *testing.T) {
 		Convey("When parsed", func() {
 			s, _ := ParseOne("SELECT * FROM a LEFT OUTER JOIN b USING (id)")
 			Convey("Then the join kind is left and USING is captured", func() {
-				j := s.(*SelectStmt).From[0].(*JoinExpr)
+				j := as[*JoinExpr](as[*SelectStmt](s).From[0])
 				So(j.Kind, ShouldEqual, JoinLeft)
 				So(j.Using, ShouldResemble, []string{"id"})
 			})
@@ -64,7 +64,7 @@ func TestSelect(t *testing.T) {
 		Convey("When parsed", func() {
 			s, _ := ParseOne("SELECT 1 UNION ALL SELECT 2")
 			Convey("Then a set-op node wraps both operands", func() {
-				sel := s.(*SelectStmt)
+				sel := as[*SelectStmt](s)
 				So(sel.SetOp, ShouldEqual, SetOpUnion)
 				So(sel.SetAll, ShouldBeTrue)
 				So(sel.Left, ShouldNotBeNil)
@@ -77,10 +77,10 @@ func TestSelect(t *testing.T) {
 		Convey("When parsed", func() {
 			s, _ := ParseOne("SELECT a FROM t UNION SELECT a FROM u ORDER BY a LIMIT 5")
 			Convey("Then the tail binds to the whole union, not the last operand", func() {
-				sel := s.(*SelectStmt)
+				sel := as[*SelectStmt](s)
 				So(sel.SetOp, ShouldEqual, SetOpUnion)
 				So(len(sel.OrderBy), ShouldEqual, 1)
-				So(sel.Limit.(*Literal).Val, ShouldEqual, "5")
+				So(as[*Literal](sel.Limit).Val, ShouldEqual, "5")
 				// The right operand must NOT have absorbed the tail.
 				So(len(sel.Right.OrderBy), ShouldEqual, 0)
 				So(sel.Right.Limit, ShouldBeNil)
@@ -92,7 +92,7 @@ func TestSelect(t *testing.T) {
 		Convey("When parsed", func() {
 			s, _ := ParseOne("SELECT 1 UNION SELECT 2 INTERSECT SELECT 3")
 			Convey("Then INTERSECT binds tighter than UNION", func() {
-				sel := s.(*SelectStmt)
+				sel := as[*SelectStmt](s)
 				So(sel.SetOp, ShouldEqual, SetOpUnion)
 				// Right side is (SELECT 2 INTERSECT SELECT 3).
 				So(sel.Right.SetOp, ShouldEqual, SetOpIntersect)
@@ -105,7 +105,7 @@ func TestSelect(t *testing.T) {
 			s, err := ParseOne("WITH recent AS (SELECT * FROM orders) SELECT * FROM recent")
 			Convey("Then the WITH clause is attached", func() {
 				So(err, ShouldBeNil)
-				sel := s.(*SelectStmt)
+				sel := as[*SelectStmt](s)
 				So(len(sel.With), ShouldEqual, 1)
 				So(sel.With[0].Name, ShouldEqual, "recent")
 			})
@@ -117,9 +117,9 @@ func TestSelect(t *testing.T) {
 			s, err := ParseOne("WITH upd AS (UPDATE t SET a = 1 WHERE id = $1 RETURNING id, a) SELECT * FROM upd")
 			Convey("Then the CTE body is an UpdateStmt with RETURNING", func() {
 				So(err, ShouldBeNil)
-				sel := s.(*SelectStmt)
+				sel := as[*SelectStmt](s)
 				So(len(sel.With), ShouldEqual, 1)
-				up := sel.With[0].Stmt.(*UpdateStmt)
+				up := as[*UpdateStmt](sel.With[0].Stmt)
 				So(up.Table.Name, ShouldEqual, "t")
 				So(len(up.Returning), ShouldEqual, 2)
 			})
@@ -131,7 +131,7 @@ func TestSelect(t *testing.T) {
 			s, err := ParseOne("WITH moved AS (DELETE FROM t WHERE x < $1 RETURNING *) INSERT INTO archive SELECT * FROM moved")
 			Convey("Then the outer statement is an INSERT carrying the data-modifying CTE", func() {
 				So(err, ShouldBeNil)
-				ins := s.(*InsertStmt)
+				ins := as[*InsertStmt](s)
 				So(len(ins.With), ShouldEqual, 1)
 				So(ins.With[0].Stmt, ShouldHaveSameTypeAs, &DeleteStmt{})
 			})
@@ -143,7 +143,7 @@ func TestSelect(t *testing.T) {
 			s, err := ParseOne("SELECT row_number() OVER (PARTITION BY dept ORDER BY salary DESC) FROM emp")
 			Convey("Then the OVER spec is captured", func() {
 				So(err, ShouldBeNil)
-				fc := s.(*SelectStmt).Columns[0].Expr.(*FuncCall)
+				fc := as[*FuncCall](as[*SelectStmt](s).Columns[0].Expr)
 				So(fc.Name, ShouldEqual, "row_number")
 				So(fc.Over, ShouldNotBeNil)
 				So(len(fc.Over.PartitionBy), ShouldEqual, 1)
@@ -157,7 +157,7 @@ func TestSelect(t *testing.T) {
 			s, err := ParseOne("SELECT * FROM a WHERE EXISTS (SELECT 1 FROM b WHERE b.a = a.id)")
 			Convey("Then an ExistsExpr wraps the subquery", func() {
 				So(err, ShouldBeNil)
-				So(s.(*SelectStmt).Where, ShouldHaveSameTypeAs, &ExistsExpr{})
+				So(as[*SelectStmt](s).Where, ShouldHaveSameTypeAs, &ExistsExpr{})
 			})
 		})
 	})
@@ -168,9 +168,9 @@ func TestExpressions(t *testing.T) {
 		Convey("When 'a + b * c' is parsed", func() {
 			s, _ := ParseOne("SELECT a + b * c")
 			Convey("Then multiplication binds tighter than addition", func() {
-				top := s.(*SelectStmt).Columns[0].Expr.(*BinaryExpr)
+				top := as[*BinaryExpr](as[*SelectStmt](s).Columns[0].Expr)
 				So(top.Op, ShouldEqual, "+")
-				So(top.Right.(*BinaryExpr).Op, ShouldEqual, "*")
+				So(as[*BinaryExpr](top.Right).Op, ShouldEqual, "*")
 			})
 		})
 
@@ -178,7 +178,7 @@ func TestExpressions(t *testing.T) {
 			s, err := ParseOne("SELECT CASE WHEN x > 0 THEN 'pos' ELSE 'neg' END")
 			Convey("Then the branches and else are captured", func() {
 				So(err, ShouldBeNil)
-				ce := s.(*SelectStmt).Columns[0].Expr.(*CaseExpr)
+				ce := as[*CaseExpr](as[*SelectStmt](s).Columns[0].Expr)
 				So(len(ce.Whens), ShouldEqual, 1)
 				So(ce.Else, ShouldNotBeNil)
 			})
@@ -188,9 +188,9 @@ func TestExpressions(t *testing.T) {
 			s, err := ParseOne("SELECT * FROM t WHERE a IN (1, 2, 3) AND b NOT BETWEEN 10 AND 20")
 			Convey("Then the predicates are modelled", func() {
 				So(err, ShouldBeNil)
-				and := s.(*SelectStmt).Where.(*BinaryExpr)
+				and := as[*BinaryExpr](as[*SelectStmt](s).Where)
 				So(and.Left, ShouldHaveSameTypeAs, &InExpr{})
-				bt := and.Right.(*BetweenExpr)
+				bt := as[*BetweenExpr](and.Right)
 				So(bt.Not, ShouldBeTrue)
 			})
 		})
@@ -198,7 +198,7 @@ func TestExpressions(t *testing.T) {
 		Convey("When a cast with :: is parsed", func() {
 			s, _ := ParseOne("SELECT id::text")
 			Convey("Then a CastExpr to text is produced", func() {
-				c := s.(*SelectStmt).Columns[0].Expr.(*CastExpr)
+				c := as[*CastExpr](as[*SelectStmt](s).Columns[0].Expr)
 				So(c.Type, ShouldEqual, "text")
 			})
 		})
@@ -206,7 +206,7 @@ func TestExpressions(t *testing.T) {
 		Convey("When IS NOT NULL is parsed", func() {
 			s, _ := ParseOne("SELECT * FROM t WHERE x IS NOT NULL")
 			Convey("Then an IsExpr with Not is produced", func() {
-				ie := s.(*SelectStmt).Where.(*IsExpr)
+				ie := as[*IsExpr](as[*SelectStmt](s).Where)
 				So(ie.Not, ShouldBeTrue)
 				So(ie.Kind, ShouldEqual, LitNull)
 			})
@@ -220,9 +220,9 @@ func TestPostgresConstructs(t *testing.T) {
 			s, err := ParseOne("SELECT date '1998-12-01'")
 			Convey("Then it becomes a cast of a string literal", func() {
 				So(err, ShouldBeNil)
-				c := s.(*SelectStmt).Columns[0].Expr.(*CastExpr)
+				c := as[*CastExpr](as[*SelectStmt](s).Columns[0].Expr)
 				So(c.Type, ShouldEqual, "date")
-				So(c.Expr.(*Literal).Val, ShouldEqual, "1998-12-01")
+				So(as[*Literal](c.Expr).Val, ShouldEqual, "1998-12-01")
 			})
 		})
 
@@ -230,7 +230,7 @@ func TestPostgresConstructs(t *testing.T) {
 			s, err := ParseOne("SELECT date '1998-12-01' - interval '90' day")
 			Convey("Then the trailing unit is consumed", func() {
 				So(err, ShouldBeNil)
-				So(s.(*SelectStmt).Columns[0].Expr, ShouldHaveSameTypeAs, &BinaryExpr{})
+				So(as[*SelectStmt](s).Columns[0].Expr, ShouldHaveSameTypeAs, &BinaryExpr{})
 			})
 		})
 
@@ -238,10 +238,10 @@ func TestPostgresConstructs(t *testing.T) {
 			s, err := ParseOne("SELECT extract(year FROM o_orderdate) FROM orders")
 			Convey("Then a func call with field and source args is built", func() {
 				So(err, ShouldBeNil)
-				fc := s.(*SelectStmt).Columns[0].Expr.(*FuncCall)
+				fc := as[*FuncCall](as[*SelectStmt](s).Columns[0].Expr)
 				So(fc.Name, ShouldEqual, "extract")
 				So(len(fc.Args), ShouldEqual, 2)
-				So(fc.Args[0].(*Literal).Val, ShouldEqual, "year")
+				So(as[*Literal](fc.Args[0]).Val, ShouldEqual, "year")
 			})
 		})
 
@@ -249,7 +249,7 @@ func TestPostgresConstructs(t *testing.T) {
 			s, err := ParseOne("SELECT substring(c_phone FROM 1 FOR 2) FROM customer")
 			Convey("Then three arguments are captured", func() {
 				So(err, ShouldBeNil)
-				fc := s.(*SelectStmt).Columns[0].Expr.(*FuncCall)
+				fc := as[*FuncCall](as[*SelectStmt](s).Columns[0].Expr)
 				So(fc.Name, ShouldEqual, "substring")
 				So(len(fc.Args), ShouldEqual, 3)
 			})
@@ -259,10 +259,10 @@ func TestPostgresConstructs(t *testing.T) {
 			s, err := ParseOne("SELECT a -> 'k' ->> 'm' FROM t WHERE meta @> '{}' AND tags ?| arr")
 			Convey("Then they bind as left-assoc binary operators above comparison", func() {
 				So(err, ShouldBeNil)
-				and := s.(*SelectStmt).Where.(*BinaryExpr)
+				and := as[*BinaryExpr](as[*SelectStmt](s).Where)
 				So(and.Op, ShouldEqual, "AND")
-				So(and.Left.(*BinaryExpr).Op, ShouldEqual, "@>")
-				So(and.Right.(*BinaryExpr).Op, ShouldEqual, "?|")
+				So(as[*BinaryExpr](and.Left).Op, ShouldEqual, "@>")
+				So(as[*BinaryExpr](and.Right).Op, ShouldEqual, "?|")
 			})
 		})
 
@@ -270,9 +270,9 @@ func TestPostgresConstructs(t *testing.T) {
 			s, err := ParseOne("SELECT x[1], y[1:3] FROM t")
 			Convey("Then index and slice nodes are produced", func() {
 				So(err, ShouldBeNil)
-				cols := s.(*SelectStmt).Columns
-				So(cols[0].Expr.(*SubscriptExpr).Slice, ShouldBeFalse)
-				So(cols[1].Expr.(*SubscriptExpr).Slice, ShouldBeTrue)
+				cols := as[*SelectStmt](s).Columns
+				So(as[*SubscriptExpr](cols[0].Expr).Slice, ShouldBeFalse)
+				So(as[*SubscriptExpr](cols[1].Expr).Slice, ShouldBeTrue)
 			})
 		})
 
@@ -280,7 +280,7 @@ func TestPostgresConstructs(t *testing.T) {
 			s, err := ParseOne("UPDATE users SET (name, email) = ($1, $2) WHERE id = $3")
 			Convey("Then the column list and value list align", func() {
 				So(err, ShouldBeNil)
-				a := s.(*UpdateStmt).Set[0]
+				a := as[*UpdateStmt](s).Set[0]
 				So(a.Columns, ShouldResemble, []string{"name", "email"})
 				So(len(a.Values), ShouldEqual, 2)
 			})
@@ -290,7 +290,7 @@ func TestPostgresConstructs(t *testing.T) {
 			s, err := ParseOne("SELECT sum(x) FILTER (WHERE x > 0) OVER (ORDER BY t ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM s")
 			Convey("Then filter, frame, and bounds are captured", func() {
 				So(err, ShouldBeNil)
-				fc := s.(*SelectStmt).Columns[0].Expr.(*FuncCall)
+				fc := as[*FuncCall](as[*SelectStmt](s).Columns[0].Expr)
 				So(fc.Filter, ShouldNotBeNil)
 				So(fc.Over.Frame.Mode, ShouldEqual, "ROWS")
 				So(fc.Over.Frame.Start.Kind, ShouldEqual, FramePreceding)
@@ -302,7 +302,7 @@ func TestPostgresConstructs(t *testing.T) {
 			s, err := ParseOne("SELECT string_agg(name, ',' ORDER BY name DESC) FROM t")
 			Convey("Then the aggregate carries its own ORDER BY", func() {
 				So(err, ShouldBeNil)
-				fc := s.(*SelectStmt).Columns[0].Expr.(*FuncCall)
+				fc := as[*FuncCall](as[*SelectStmt](s).Columns[0].Expr)
 				So(len(fc.OrderBy), ShouldEqual, 1)
 				So(fc.OrderBy[0].Desc, ShouldBeTrue)
 			})
@@ -315,7 +315,7 @@ func TestExtendedFeatures(t *testing.T) {
 		Convey("When a quantified comparison '= ANY(...)' is parsed", func() {
 			s, err := ParseOne("SELECT * FROM t WHERE id = ANY (ARRAY[1, 2, 3])")
 			So(err, ShouldBeNil)
-			aa := s.(*SelectStmt).Where.(*AnyAllExpr)
+			aa := as[*AnyAllExpr](as[*SelectStmt](s).Where)
 			So(aa.Any, ShouldBeTrue)
 			So(aa.Right, ShouldHaveSameTypeAs, &ArrayExpr{})
 		})
@@ -323,19 +323,19 @@ func TestExtendedFeatures(t *testing.T) {
 		Convey("When IS DISTINCT FROM is parsed", func() {
 			s, err := ParseOne("SELECT * FROM t WHERE a IS DISTINCT FROM b")
 			So(err, ShouldBeNil)
-			So(s.(*SelectStmt).Where, ShouldHaveSameTypeAs, &IsDistinctExpr{})
+			So(as[*SelectStmt](s).Where, ShouldHaveSameTypeAs, &IsDistinctExpr{})
 		})
 
 		Convey("When a bare VALUES statement is parsed", func() {
 			s, err := ParseOne("VALUES (1, 'a'), (2, 'b')")
 			So(err, ShouldBeNil)
-			So(len(s.(*SelectStmt).Values), ShouldEqual, 2)
+			So(len(as[*SelectStmt](s).Values), ShouldEqual, 2)
 		})
 
 		Convey("When GROUP BY ROLLUP is parsed", func() {
 			s, err := ParseOne("SELECT a, sum(b) FROM t GROUP BY ROLLUP (a, b)")
 			So(err, ShouldBeNil)
-			g := s.(*SelectStmt).GroupBy[0].(*GroupingExpr)
+			g := as[*GroupingExpr](as[*SelectStmt](s).GroupBy[0])
 			So(g.Kind, ShouldEqual, "ROLLUP")
 			So(len(g.Args), ShouldEqual, 2)
 		})
@@ -343,7 +343,7 @@ func TestExtendedFeatures(t *testing.T) {
 		Convey("When a set-returning function appears in FROM", func() {
 			s, err := ParseOne("SELECT * FROM generate_series(1, 5) AS g (n)")
 			So(err, ShouldBeNil)
-			ft := s.(*SelectStmt).From[0].(*FuncTable)
+			ft := as[*FuncTable](as[*SelectStmt](s).From[0])
 			So(ft.Alias, ShouldEqual, "g")
 			So(ft.Columns, ShouldResemble, []string{"n"})
 		})
@@ -351,8 +351,8 @@ func TestExtendedFeatures(t *testing.T) {
 		Convey("When FETCH FIRST and FOR UPDATE are parsed", func() {
 			s, err := ParseOne("SELECT * FROM t ORDER BY a FETCH FIRST 5 ROWS ONLY FOR UPDATE OF t NOWAIT")
 			So(err, ShouldBeNil)
-			sel := s.(*SelectStmt)
-			So(sel.Limit.(*Literal).Val, ShouldEqual, "5")
+			sel := as[*SelectStmt](s)
+			So(as[*Literal](sel.Limit).Val, ShouldEqual, "5")
 			So(sel.Locking[0].Strength, ShouldEqual, "UPDATE")
 			So(sel.Locking[0].Wait, ShouldEqual, "NOWAIT")
 		})
@@ -360,7 +360,7 @@ func TestExtendedFeatures(t *testing.T) {
 		Convey("When a utility statement is parsed", func() {
 			s, err := ParseOne("SET search_path TO public, app")
 			So(err, ShouldBeNil)
-			rs := s.(*RawStmt)
+			rs := as[*RawStmt](s)
 			So(rs.keyword, ShouldEqual, "SET")
 			So(rs.SQL, ShouldStartWith, "SET search_path")
 		})
@@ -368,7 +368,7 @@ func TestExtendedFeatures(t *testing.T) {
 		Convey("When INSERT ... ON CONFLICT ... WHERE is parsed", func() {
 			s, err := ParseOne("INSERT INTO t (a) VALUES (1) ON CONFLICT (a) WHERE a > 0 DO UPDATE SET a = 2 WHERE t.a < 5")
 			So(err, ShouldBeNil)
-			oc := s.(*InsertStmt).OnConflict
+			oc := as[*InsertStmt](s).OnConflict
 			So(oc.IndexWhere, ShouldNotBeNil)
 			So(oc.UpdateWhere, ShouldNotBeNil)
 		})
@@ -376,13 +376,13 @@ func TestExtendedFeatures(t *testing.T) {
 		Convey("When SELECT ... INTO is parsed", func() {
 			s, err := ParseOne("SELECT a, b INTO TEMP newtab FROM src WHERE a > 0")
 			So(err, ShouldBeNil)
-			So(s.(*SelectStmt).Into.Name, ShouldEqual, "newtab")
+			So(as[*SelectStmt](s).Into.Name, ShouldEqual, "newtab")
 		})
 
 		Convey("When a table column-alias list is parsed", func() {
 			s, err := ParseOne("SELECT * FROM t x (c0, c1) WHERE c0 = 1")
 			So(err, ShouldBeNil)
-			tn := s.(*SelectStmt).From[0].(*TableName)
+			tn := as[*TableName](as[*SelectStmt](s).From[0])
 			So(tn.Alias, ShouldEqual, "x")
 			So(tn.ColumnAliases, ShouldResemble, []string{"c0", "c1"})
 		})
@@ -390,7 +390,7 @@ func TestExtendedFeatures(t *testing.T) {
 		Convey("When COLLATE and a WINDOW clause are parsed", func() {
 			s, err := ParseOne(`SELECT max(a COLLATE "C") OVER w FROM t WINDOW w AS (ORDER BY b)`)
 			So(err, ShouldBeNil)
-			sel := s.(*SelectStmt)
+			sel := as[*SelectStmt](s)
 			So(len(sel.Window), ShouldEqual, 1)
 			So(sel.Window[0].Name, ShouldEqual, "w")
 		})
@@ -398,15 +398,15 @@ func TestExtendedFeatures(t *testing.T) {
 		Convey("When an escape string and a multidimensional array are parsed", func() {
 			s, err := ParseOne(`SELECT E'a\'b', ARRAY[[1, 2], [3, 4]]`)
 			So(err, ShouldBeNil)
-			cols := s.(*SelectStmt).Columns
-			So(cols[0].Expr.(*Literal).Kind, ShouldEqual, LitString)
-			So(cols[1].Expr.(*ArrayExpr).Elements[0], ShouldHaveSameTypeAs, &ArrayExpr{})
+			cols := as[*SelectStmt](s).Columns
+			So(as[*Literal](cols[0].Expr).Kind, ShouldEqual, LitString)
+			So(as[*ArrayExpr](cols[1].Expr).Elements[0], ShouldHaveSameTypeAs, &ArrayExpr{})
 		})
 
 		Convey("When WITH appears inside a parenthesised subquery", func() {
 			s, err := ParseOne("SELECT * FROM (WITH c AS (SELECT 1 AS n) SELECT n FROM c) s")
 			So(err, ShouldBeNil)
-			sub := s.(*SelectStmt).From[0].(*SubqueryTable)
+			sub := as[*SubqueryTable](as[*SelectStmt](s).From[0])
 			So(len(sub.Select.With), ShouldEqual, 1)
 		})
 	})
@@ -418,7 +418,7 @@ func TestDML(t *testing.T) {
 			s, err := ParseOne("INSERT INTO users (name, age) VALUES ('a', 1), ('b', 2) RETURNING id")
 			Convey("Then rows and returning are modelled", func() {
 				So(err, ShouldBeNil)
-				ins := s.(*InsertStmt)
+				ins := as[*InsertStmt](s)
 				So(ins.Columns, ShouldResemble, []string{"name", "age"})
 				So(len(ins.Rows), ShouldEqual, 2)
 				So(len(ins.Returning), ShouldEqual, 1)
@@ -431,7 +431,7 @@ func TestDML(t *testing.T) {
 			s, err := ParseOne("INSERT INTO t (id, v) VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET v = 3")
 			Convey("Then the conflict clause carries the update", func() {
 				So(err, ShouldBeNil)
-				oc := s.(*InsertStmt).OnConflict
+				oc := as[*InsertStmt](s).OnConflict
 				So(oc.Targets, ShouldResemble, []string{"id"})
 				So(len(oc.DoUpdate), ShouldEqual, 1)
 			})
@@ -443,7 +443,7 @@ func TestDML(t *testing.T) {
 			s, err := ParseOne("UPDATE accounts SET balance = balance - 10 WHERE id = $1")
 			Convey("Then assignments and predicate are present", func() {
 				So(err, ShouldBeNil)
-				up := s.(*UpdateStmt)
+				up := as[*UpdateStmt](s)
 				So(up.Set[0].Column, ShouldEqual, "balance")
 				So(up.Where, ShouldNotBeNil)
 			})
@@ -455,7 +455,7 @@ func TestDML(t *testing.T) {
 			s, err := ParseOne("DELETE FROM logs WHERE created_at < $1")
 			Convey("Then the table and predicate are captured", func() {
 				So(err, ShouldBeNil)
-				del := s.(*DeleteStmt)
+				del := as[*DeleteStmt](s)
 				So(del.Table.Name, ShouldEqual, "logs")
 				So(del.Where, ShouldNotBeNil)
 			})
@@ -560,9 +560,9 @@ func TestKeywordAttrName(t *testing.T) {
 			s, err := ParseOne("SELECT t.id FROM things t ORDER BY t.order")
 			Convey("Then the keyword is accepted as the attribute name", func() {
 				So(err, ShouldBeNil)
-				sel := s.(*SelectStmt)
+				sel := as[*SelectStmt](s)
 				So(len(sel.OrderBy), ShouldEqual, 1)
-				ref := sel.OrderBy[0].Expr.(*ColumnRef)
+				ref := as[*ColumnRef](sel.OrderBy[0].Expr)
 				So(ref.Parts, ShouldResemble, []string{"t", "order"})
 			})
 		})
@@ -571,10 +571,10 @@ func TestKeywordAttrName(t *testing.T) {
 			s, err := ParseOne("SELECT t.order, t.group, t.limit, t.select FROM things t")
 			Convey("Then each parses as a qualified column reference", func() {
 				So(err, ShouldBeNil)
-				sel := s.(*SelectStmt)
+				sel := as[*SelectStmt](s)
 				So(len(sel.Columns), ShouldEqual, 4)
-				So(sel.Columns[0].Expr.(*ColumnRef).Parts, ShouldResemble, []string{"t", "order"})
-				So(sel.Columns[3].Expr.(*ColumnRef).Parts, ShouldResemble, []string{"t", "select"})
+				So(as[*ColumnRef](sel.Columns[0].Expr).Parts, ShouldResemble, []string{"t", "order"})
+				So(as[*ColumnRef](sel.Columns[3].Expr).Parts, ShouldResemble, []string{"t", "select"})
 			})
 		})
 
@@ -582,7 +582,7 @@ func TestKeywordAttrName(t *testing.T) {
 			s, err := ParseOne("SELECT (t).order FROM things t")
 			Convey("Then it parses as a field selection", func() {
 				So(err, ShouldBeNil)
-				So(s.(*SelectStmt).Columns[0].Expr, ShouldHaveSameTypeAs, &FieldExpr{})
+				So(as[*SelectStmt](s).Columns[0].Expr, ShouldHaveSameTypeAs, &FieldExpr{})
 			})
 		})
 

@@ -1,0 +1,272 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    # Correctness.
+    - asasalint
+    - asciicheck
+    - bidichk
+    - bodyclose
+    - containedctx
+    - contextcheck
+    - copyloopvar
+    - dogsled
+    - durationcheck
+    - err113
+    - errcheck
+    - errchkjson
+    - errname
+    - errorlint
+    - exhaustive
+    - fatcontext
+    - forcetypeassert
+    - gocheckcompilerdirectives
+    - gochecksumtype
+    - gosec
+    - govet
+    - ineffassign
+    - makezero
+    - musttag
+    - nilerr
+    - nilnesserr
+    - nilnil
+    - noctx
+    - nolintlint
+    - reassign
+    - recvcheck
+    - rowserrcheck
+    - sqlclosecheck
+    - staticcheck
+    - testableexamples
+    - thelper
+    - unused
+    - usetesting
+    # Consistency and modern Go.
+    - canonicalheader
+    - decorder
+    - depguard
+    - dupword
+    - embeddedstructfieldcheck
+    - exptostd
+    - forbidigo
+    - funcorder
+    - gochecknoglobals
+    - gochecknoinits
+    - gocritic
+    - godoclint
+    - godot
+    - gomoddirectives
+    - goprintffuncname
+    - iface
+    - importas
+    - inamedparam
+    - interfacebloat
+    - iotamixing
+    - mirror
+    - misspell
+    - modernize
+    - nakedret
+    - nosprintfhostport
+    - perfsprint
+    - predeclared
+    - revive
+    - unconvert
+    - unparam
+    - usestdlibvars
+    - wastedassign
+    - whitespace
+    # Complexity. gocognit, not cyclop: a flat dispatch switch is easy to read.
+    - dupl
+    - funlen
+    - gocognit
+    - goconst
+    - maintidx
+    - nestif
+
+  settings:
+    errcheck:
+      check-type-assertions: true
+    exhaustive:
+      check:
+        # Map literals keyed by an enum are often sets, not full mappings.
+        - switch
+        - typeswitch
+      default-signifies-exhaustive: false
+      # reflect.Kind has 27 values. A switch over it handles the few kinds
+      # that apply and sends the rest to default; listing all of them would
+      # hide the ones that matter.
+      ignore-types:
+        - ^reflect\.Kind$
+        # The parser switches on the current token: each switch handles the
+        # few token types or keywords that can follow and sends the rest to
+        # default. TokenType has 34 values and keyword 70.
+        - ^github\.com/zkrebbekx/pgparse\.TokenType$
+        - ^github\.com/zkrebbekx/pgparse\.keyword$
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+    staticcheck:
+      checks:
+        - all
+    gocritic:
+      enable-all: true
+      disabled-checks:
+        # Passing a config struct by pointer makes it mutable for no gain.
+        - hugeParam
+        # exhaustive needs every enum value named. A value that shares the
+        # default's handling is written "case X: fallthrough" into default.
+        - emptyFallthrough
+    gomoddirectives:
+      # An examples or tool module builds against the code in this
+      # repository through a local replace.
+      replace-local: true
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    modernize:
+      disable:
+        # omitzero changes JSON output: an empty non-nil slice is kept.
+        - omitzero
+    depguard:
+      rules:
+        # Non-test code may import only the modules it imports today. A new
+        # dependency is a deliberate change to this list.
+        main:
+          list-mode: strict
+          files:
+            - $all
+            - "!$test"
+          allow:
+            - $gostd
+            - github.com/zkrebbekx/pgparse
+            - github.com/zkrebbekx/pgparse/comparison
+            - github.com/zkrebbekx/pgparse/playground
+            - github.com/ajitpratap0/GoSQLX
+            - github.com/pganalyze/pg_query_go/v6
+            - github.com/wasilibs/go-pgquery
+        tests:
+          list-mode: strict
+          files:
+            - $test
+          allow:
+            - $gostd
+            - github.com/zkrebbekx/pgparse
+            - github.com/zkrebbekx/pgparse/comparison
+            - github.com/zkrebbekx/pgparse/playground
+            - github.com/ajitpratap0/GoSQLX
+            - github.com/pganalyze/pg_query_go/v6
+            - github.com/smartystreets/goconvey
+            - github.com/wasilibs/go-pgquery
+    forbidigo:
+      forbid:
+        - pattern: ^fmt\.Print(f|ln)?$
+          msg: libraries return values or errors; they do not print
+        - pattern: ^(os\.Exit|log\.Fatal(f|ln)?)$
+          msg: only package main may exit the process
+    revive:
+      enable-all-rules: true
+      rules:
+        # goconst does this with a threshold; add-constant flags every 2 and
+        # 0.5 in arithmetic.
+        - name: add-constant
+          disabled: true
+        # gofumpt owns layout; a long format string reads better unbroken.
+        - name: line-length-limit
+          disabled: true
+        # gocognit, nestif and funlen measure these, with the limits below.
+        - name: cognitive-complexity
+          disabled: true
+        - name: cyclomatic
+          disabled: true
+        - name: function-length
+          disabled: true
+        # The count of exported structs says nothing about design.
+        - name: max-public-structs
+          disabled: true
+        # No banned characters are configured.
+        - name: banned-characters
+          disabled: true
+        # The repository has one LICENSE file, not per-file headers.
+        - name: file-header
+          disabled: true
+        # A method keeps its receiver name for consistency even when unused.
+        - name: unused-receiver
+          disabled: true
+        # exhaustive checks switches; a default case would hide a missing one.
+        - name: enforce-switch-style
+          disabled: true
+        # "v, _ := x.(T)" is a visible choice, used where the type is already
+        # known. errcheck still rejects a bare x.(T).
+        - name: unchecked-type-assertion
+          arguments:
+            - acceptIgnoredAssertionResult: true
+        - name: unhandled-error
+          arguments:
+            - ^strings\.Builder\.Write.*$
+            - ^bytes\.Buffer\.Write.*$
+            - ^fmt\.Print.*$
+            - ^fmt\.Fprint.*$
+    gocognit:
+      min-complexity: 20
+    nestif:
+      min-complexity: 4
+    funlen:
+      lines: 80
+      statements: 50
+      ignore-comments: true
+
+  exclusions:
+    rules:
+      # Test helpers take their context from t.Context(). contextcheck wants
+      # it passed down as a parameter, which adds nothing in a test: both are
+      # the same context.
+      - path: _test\.go
+        linters:
+          - contextcheck
+      # goconvey is conventionally dot-imported in tests.
+      - path: _test\.go
+        linters:
+          - revive
+        text: dot-imports
+      # Test bodies are long Given/When/Then trees and table data.
+      - path: _test\.go
+        linters:
+          - funlen
+          - dupl
+          - goconst
+          - maintidx
+          - gocognit
+      - path: _test\.go
+        linters:
+          - dupword
+          - exhaustive
+      # Commands and runnable examples print to the terminal and set the
+      # exit status.
+      - path: (^|/)(cmd|examples?)/
+        linters:
+          - forbidigo
+      # comparison/ is a report harness, not a test suite: make compare runs
+      # its Test functions with -v, and they print the head-to-head tables.
+      - path: ^comparison/.*_test\.go$
+        linters:
+          - forbidigo
+
+formatters:
+  enable:
+    - gci
+    - gofumpt
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - localmodule
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

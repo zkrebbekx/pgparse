@@ -23,11 +23,9 @@ func TestConcurrentParse(t *testing.T) {
 			const workers = 64
 			var wg sync.WaitGroup
 			errs := make([]error, workers)
-			for w := 0; w < workers; w++ {
-				wg.Add(1)
-				go func(w int) {
-					defer wg.Done()
-					for i := 0; i < 500; i++ {
+			for w := range workers {
+				wg.Go(func() {
+					for i := range 500 {
 						q := queries[(w+i)%len(queries)]
 						res, err := Parse(q)
 						if err != nil {
@@ -37,7 +35,7 @@ func TestConcurrentParse(t *testing.T) {
 						_ = res.Mutates()
 						_ = Deparse(res.Stmts[0])
 					}
-				}(w)
+				})
 			}
 			wg.Wait()
 			Convey("Then every parse succeeds with no data race or error", func() {

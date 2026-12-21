@@ -1,6 +1,9 @@
 package pgparse
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // StmtClass categorises a statement by its effect on the database.
 type StmtClass uint8
@@ -24,30 +27,6 @@ const (
 	ClassTransaction
 )
 
-// rawTxn holds the transaction-control leading keywords.
-var rawTxn = map[string]bool{
-	"begin": true, "start": true, "commit": true, "end": true,
-	"rollback": true, "abort": true, "savepoint": true, "release": true,
-}
-
-// rawReadOnly holds RawStmt leading keywords that neither change data nor
-// schema. Anything not listed here or in rawDDL is treated conservatively as
-// possibly-mutating.
-var rawReadOnly = map[string]bool{
-	"show": true, "set": true, "reset": true, "fetch": true, "move": true,
-	"close": true, "declare": true, "listen": true, "unlisten": true,
-	"discard": true, "checkpoint": true, "deallocate": true, "prepare": true,
-	"lock": true, "analyze": true, "analyse": true, "vacuum": true, "load": true,
-}
-
-// rawDDL holds RawStmt leading keywords that change schema or catalog state.
-var rawDDL = map[string]bool{
-	"create": true, "alter": true, "drop": true,
-	"comment": true, "grant": true, "revoke": true, "reindex": true,
-	"cluster": true, "refresh": true, "security": true, "import": true,
-	"reassign": true,
-}
-
 // Classify reports the effect class of a single statement.
 func Classify(s Stmt) StmtClass {
 	switch x := s.(type) {
@@ -68,19 +47,7 @@ func Classify(s Stmt) StmtClass {
 	case *CreateTableStmt, *CreateViewStmt, *CreateIndexStmt, *DropStmt, *AlterTableStmt:
 		return ClassDDL
 	case *RawStmt:
-		kw := strings.ToLower(x.keyword)
-		switch {
-		case rawTxn[kw]:
-			return ClassTransaction
-		case rawReadOnly[kw]:
-			return ClassReadOnly
-		case rawDDL[kw]:
-			return ClassDDL
-		case kw == "truncate" || kw == "merge":
-			return ClassWrite
-		default:
-			return ClassUtility
-		}
+		return rawClass(strings.ToLower(x.keyword))
 	}
 	return ClassUtility
 }
@@ -104,9 +71,9 @@ func Mutates(s Stmt) bool {
 	switch Classify(s) {
 	case ClassReadOnly, ClassTransaction:
 		return false
-	default:
-		return true
+	case ClassWrite, ClassDDL, ClassUtility:
 	}
+	return true
 }
 
 // hasModifyingCTE reports whether any CTE in the list (transitively) writes.
@@ -125,13 +92,46 @@ func (r *ParseResult) Mutates() bool {
 	if r == nil {
 		return false
 	}
-	for _, s := range r.Stmts {
-		if Mutates(s) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(r.Stmts, Mutates)
 }
 
 // ReadOnly reports whether every statement in the result is a pure read.
 func (r *ParseResult) ReadOnly() bool { return !r.Mutates() }
+
+// rawClass returns the class of a RawStmt that starts with the lowercase word
+// w. A word that pgparse does not know is conservatively ClassUtility.
+func rawClass(w string) StmtClass {
+	switch w {
+	case "create", "alter", "drop":
+		// CREATE, ALTER and DROP of an object that pgparse does not model.
+		return ClassDDL
+	}
+	class, _ := utilityClass(w)
+	return class
+}
+
+// utilityClass returns the class of a utility or administrative statement
+// that starts with the lowercase word w. pgparse recognises such a statement
+// and validates its extent, but keeps it as a RawStmt. ok is false when w does
+// not start one.
+func utilityClass(w string) (class StmtClass, ok bool) {
+	switch w {
+	case "begin", "start", "commit", "end", "rollback", "abort", "savepoint",
+		"release":
+		return ClassTransaction, true
+	// The words below neither change data nor schema.
+	case "show", "set", "reset", wordFetch, "move", "close", "declare",
+		"listen", "unlisten", "discard", "checkpoint", "deallocate", "prepare",
+		"lock", "analyze", "analyse", "vacuum", "load":
+		return ClassReadOnly, true
+	// The words below change schema or catalog state.
+	case "comment", "grant", "revoke", "reindex", "cluster", "refresh",
+		"security", "import", "reassign":
+		return ClassDDL, true
+	case "truncate", "merge":
+		return ClassWrite, true
+	case "explain", "copy", "execute", "do", "call", "notify":
+		return ClassUtility, true
+	}
+	return ClassUtility, false
+}

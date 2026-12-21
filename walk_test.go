@@ -1,7 +1,7 @@
 package pgparse
 
 import (
-	"sort"
+	"slices"
 	"testing"
 
 	. "github.com/smartystreets/goconvey/convey"
@@ -25,7 +25,7 @@ func TestWalk(t *testing.T) {
 				}
 				return true
 			})
-			sort.Strings(tables)
+			slices.Sort(tables)
 			Convey("Then every table — including in the subquery — is found", func() {
 				So(tables, ShouldResemble, []string{"banned", "orders", "users"})
 			})
@@ -53,6 +53,25 @@ func TestWalk(t *testing.T) {
 		Convey("When walked", func() {
 			Convey("Then it does not panic", func() {
 				So(func() { Walk(nil, func(Node) bool { return true }) }, ShouldNotPanic)
+			})
+		})
+	})
+}
+
+func TestDeparseWindowDef(t *testing.T) {
+	Convey("Given a query whose function call has a window specification", t, func() {
+		s, err := ParseOne("SELECT sum(x) OVER (PARTITION BY a ORDER BY b ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t")
+		So(err, ShouldBeNil)
+		Convey("When the WindowDef that Walk finds is deparsed", func() {
+			var got []string
+			Walk(s, func(n Node) bool {
+				if w, ok := n.(*WindowDef); ok {
+					got = append(got, Deparse(w))
+				}
+				return true
+			})
+			Convey("Then it renders the window specification", func() {
+				So(got, ShouldResemble, []string{"(PARTITION BY a ORDER BY b ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)"})
 			})
 		})
 	})

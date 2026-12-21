@@ -13,7 +13,7 @@ package comparison
 import (
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"testing"
 
 	pgquery "github.com/pganalyze/pg_query_go/v6"
@@ -29,10 +29,10 @@ func loadCorpus(tb testing.TB) []string {
 	if err != nil || len(files) == 0 {
 		tb.Skipf("no corpus found: %v", err)
 	}
-	sort.Strings(files)
+	slices.Sort(files)
 	var qs []string
 	for _, f := range files {
-		b, err := os.ReadFile(f)
+		b, err := os.ReadFile(filepath.Clean(f))
 		if err != nil {
 			tb.Fatal(err)
 		}
@@ -91,18 +91,8 @@ func TestReport(t *testing.T) {
 		}
 	}
 
-	ppRes := testing.Benchmark(func(b *testing.B) {
-		b.ReportAllocs()
-		for i := 0; i < b.N; i++ {
-			pp()
-		}
-	})
-	pgRes := testing.Benchmark(func(b *testing.B) {
-		b.ReportAllocs()
-		for i := 0; i < b.N; i++ {
-			pg()
-		}
-	})
+	ppRes := testing.Benchmark(benchLoop(pp))
+	pgRes := testing.Benchmark(benchLoop(pg))
 
 	n := int64(len(qs))
 	t.Logf("pgparse     : %8.2f ns/query  %6d B/query  %4d allocs/query",
@@ -114,4 +104,15 @@ func TestReport(t *testing.T) {
 		pgRes.AllocedBytesPerOp()/n,
 		pgRes.AllocsPerOp()/n)
 	t.Logf("pgparse speedup: %.1fx", float64(pgRes.NsPerOp())/float64(ppRes.NsPerOp()))
+}
+
+// benchLoop returns a benchmark body that reports allocations and calls fn
+// once per iteration.
+func benchLoop(fn func()) func(*testing.B) {
+	return func(b *testing.B) { //nolint:thelper // A benchmark body that testing.Benchmark runs, not a helper.
+		b.ReportAllocs()
+		for b.Loop() {
+			fn()
+		}
+	}
 }

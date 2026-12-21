@@ -37,7 +37,7 @@ than the entire grammar — see [Coverage](#coverage). If you need every Postgre
 node exactly, use `pg_query_go`. If you need to parse the SQL that real apps
 actually write, fast, with no cgo, this is for you.
 
-Requires **Go 1.20+**. Zero runtime dependencies (`goconvey` is a test-only dep).
+Requires **Go 1.26+**. Zero runtime dependencies (`goconvey` is a test-only dep).
 
 ## Install
 

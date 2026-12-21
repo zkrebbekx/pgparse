@@ -8,8 +8,11 @@ package main
 
 import (
 	"flag"
+	"fmt"
+	"os"
 
 	pgcgo "github.com/pganalyze/pg_query_go/v6"
+
 	"github.com/zkrebbekx/pgparse/comparison/internal/probe"
 )
 
@@ -18,5 +21,15 @@ func main() {
 	iters := flag.Int("iters", 20, "passes over the corpus per worker")
 	corpus := flag.String("corpus", "../../testdata/regress", "regression sql directory")
 	flag.Parse()
-	probe.Run("pgquery", func(s string) (any, error) { return pgcgo.Parse(s) }, *conc, *iters, *corpus)
+	cfg := probe.Config{
+		Engine: "pgquery",
+		Parse:  func(s string) (any, error) { return pgcgo.Parse(s) },
+		Conc:   *conc,
+		Iters:  *iters,
+		Corpus: *corpus,
+	}
+	if err := probe.Run(os.Stdout, cfg); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 }

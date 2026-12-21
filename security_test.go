@@ -28,7 +28,7 @@ func TestDepthGuardChains(t *testing.T) {
 			"UNION chain":     "SELECT 1" + strings.Repeat(" UNION SELECT 1", n),
 		}
 		for name, sql := range chains {
-			Convey("Parse rejects the "+name+" instead of crashing", func() {
+			Convey("Then Parse rejects the "+name+" instead of crashing", func() {
 				res, err := Parse(sql)
 				So(err, ShouldNotBeNil)
 				So(res, ShouldBeNil)
@@ -40,7 +40,7 @@ func TestDepthGuardChains(t *testing.T) {
 	Convey("Given an operator chain just under the depth limit", t, func() {
 		sql := "SELECT 1" + strings.Repeat("+1", maxNestingDepth-50)
 		res, err := Parse(sql)
-		Convey("It parses and its recursive consumers do not overflow", func() {
+		Convey("Then it parses and its recursive consumers do not overflow", func() {
 			So(err, ShouldBeNil)
 			So(res.Stmts, ShouldHaveLength, 1)
 			// Both Deparse and Walk recurse over the tree; neither may crash.
@@ -64,7 +64,7 @@ func TestDepthGuardAllowsWide(t *testing.T) {
 			"deep-nested parens is rejected only past the limit": "SELECT " + strings.Repeat("(", 500) + "1" + strings.Repeat(")", 500),
 		}
 		for name, sql := range wide {
-			Convey("Parse accepts the "+name, func() {
+			Convey("Then Parse accepts the "+name, func() {
 				_, err := Parse(sql)
 				So(err, ShouldBeNil)
 			})
@@ -80,7 +80,7 @@ func TestNodeBudget(t *testing.T) {
 		MaxNodes = 1000
 		defer func() { MaxNodes = orig }()
 
-		Convey("Input exceeding the node budget is rejected", func() {
+		Convey("When input exceeds the node budget, then it is rejected", func() {
 			sql := "SELECT " + strings.TrimSuffix(strings.Repeat("1,", 5000), ",")
 			res, err := Parse(sql)
 			So(err, ShouldNotBeNil)
@@ -88,7 +88,7 @@ func TestNodeBudget(t *testing.T) {
 			So(err.Error(), ShouldContainSubstring, "MaxNodes")
 		})
 
-		Convey("Input within the node budget still parses", func() {
+		Convey("When input is within the node budget, then it still parses", func() {
 			_, err := Parse("SELECT a, b, c FROM t WHERE id = $1")
 			So(err, ShouldBeNil)
 		})

@@ -68,7 +68,7 @@ func (p *parser) parseAnd() (Expr, error) {
 func (p *parser) parseNot() (Expr, error) {
 	if p.isKw(kwNot) {
 		p.advance()
-		// NOT recurses into itself; guard the depth so NOT NOT NOT … cannot
+		// NOT recurses into itself; guard the depth so NOT … cannot
 		// overflow the stack (an unrecoverable crash).
 		if err := p.enter(); err != nil {
 			return nil, err
@@ -83,9 +83,23 @@ func (p *parser) parseNot() (Expr, error) {
 	return p.parseComparison()
 }
 
-var compOps = map[TokenType]string{
-	TokenEq: "=", TokenNeq: "<>", TokenLt: "<", TokenLte: "<=",
-	TokenGt: ">", TokenGte: ">=",
+// compOp returns the SQL text of a comparison operator token.
+func compOp(t TokenType) (string, bool) {
+	switch t {
+	case TokenEq:
+		return "=", true
+	case TokenNeq:
+		return "<>", true
+	case TokenLt:
+		return "<", true
+	case TokenLte:
+		return "<=", true
+	case TokenGt:
+		return ">", true
+	case TokenGte:
+		return ">=", true
+	}
+	return "", false
 }
 
 func (p *parser) parseComparison() (Expr, error) {
@@ -97,67 +111,70 @@ func (p *parser) parseComparison() (Expr, error) {
 	for {
 		// Each pass that consumes an operator nests one level deeper; bound it so
 		// a chain cannot build a tree too deep for recursive consumers.
-		if err := p.enter(); err != nil {
-			return nil, err
-		}
-		if op, ok := compOps[p.cur().Type]; ok {
-			p.advance()
-			if p.isKw(kwAny) || p.isKw(kwSome) || p.isKw(kwAll) {
-				left, err = p.parseAnyAll(op, left)
-				if err != nil {
-					return nil, err
-				}
-				continue
-			}
-			right, err := p.parseOtherOp()
-			if err != nil {
-				return nil, err
-			}
-			left = &BinaryExpr{Op: op, Left: left, Right: right}
-			continue
-		}
-		if p.isKw(kwIs) {
-			left, err = p.parseIsTail(left)
-			if err != nil {
-				return nil, err
-			}
-			continue
-		}
-		// optional NOT prefixing IN / BETWEEN / LIKE / ILIKE
-		not := false
-		if p.isKw(kwNot) {
-			n := p.peekAt(1)
-			if n.Type == TokenKeyword && (n.kw == kwIn || n.kw == kwBetween || n.kw == kwLike || n.kw == kwILike) {
-				p.advance()
-				not = true
-			} else {
-				break
-			}
-		}
-		switch {
-		case p.isKw(kwIn):
-			left, err = p.parseInTail(left, not)
-		case p.isKw(kwBetween):
-			left, err = p.parseBetweenTail(left, not)
-		case p.isKw(kwLike):
-			p.advance()
-			left, err = p.parseLikeTail(left, not, false)
-		case p.isKw(kwILike):
-			p.advance()
-			left, err = p.parseLikeTail(left, not, true)
-		default:
-			if not {
-				return nil, p.errf(p.cur(), "expected IN/BETWEEN/LIKE after NOT")
-			}
-			p.depth = mark
-			return left, nil
-		}
+		err = p.enter()
 		if err != nil {
 			return nil, err
 		}
+		var done bool
+		left, done, err = p.comparisonStep(left)
+		if err != nil {
+			return nil, err
+		}
+		if done {
+			p.depth = mark
+			return left, nil
+		}
 	}
-	p.depth = mark
-	return left, nil
+}
+
+// comparisonStep applies the comparison operator that follows left, if any.
+// done is true when no comparison operator follows.
+func (p *parser) comparisonStep(left Expr) (next Expr, done bool, err error) {
+	if op, ok := compOp(p.cur().Type); ok {
+		p.advance()
+		if p.isKw(kwAny) || p.isKw(kwSome) || p.isKw(kwAll) {
+			next, err = p.parseAnyAll(op, left)
+			return next, false, err
+		}
+		var right Expr
+		right, err = p.parseOtherOp()
+		if err != nil {
+			return nil, false, err
+		}
+		return &BinaryExpr{Op: op, Left: left, Right: right}, false, nil
+	}
+	if p.isKw(kwIs) {
+		next, err = p.parseIsTail(left)
+		return next, false, err
+	}
+	// optional NOT prefixing IN / BETWEEN / LIKE / ILIKE
+	not := false
+	if p.isKw(kwNot) {
+		n := p.next()
+		if n.Type != TokenKeyword || (n.kw != kwIn && n.kw != kwBetween && n.kw != kwLike && n.kw != kwILike) {
+			return left, true, nil
+		}
+		p.advance()
+		not = true
+	}
+	switch {
+	case p.isKw(kwIn):
+		next, err = p.parseInTail(left, not)
+	case p.isKw(kwBetween):
+		next, err = p.parseBetweenTail(left, not)
+	case p.isKw(kwLike):
+		p.advance()
+		next, err = p.parseLikeTail(left, not, false)
+	case p.isKw(kwILike):
+		p.advance()
+		next, err = p.parseLikeTail(left, not, true)
+	default:
+		if not {
+			return nil, false, p.errf(p.cur(), "expected IN/BETWEEN/LIKE after NOT")
+		}
+		return left, true, nil
+	}
+	return next, false, err
 }
 
 func (p *parser) parseIsTail(left Expr) (Expr, error) {
@@ -213,27 +230,38 @@ func (p *parser) parseArrayBrackets() (Expr, error) {
 	p.advance() // [
 	a := &ArrayExpr{}
 	if p.cur().Type != TokenRBracket {
-		for {
-			var el Expr
-			var err error
-			if p.cur().Type == TokenLBracket {
-				el, err = p.parseArrayBrackets()
-			} else {
-				el, err = p.parseExpr()
-			}
-			if err != nil {
-				return nil, err
-			}
-			a.Elements = append(a.Elements, el)
-			if !p.acceptType(TokenComma) {
-				break
-			}
+		els, err := p.parseArrayElements()
+		if err != nil {
+			return nil, err
 		}
+		a.Elements = els
 	}
 	if _, err := p.expectType(TokenRBracket, "']' to close array"); err != nil {
 		return nil, err
 	}
 	return a, nil
+}
+
+// parseArrayElements parses elem [, elem]* inside ARRAY[...], where an element
+// may itself be a "[...]" sub-array.
+func (p *parser) parseArrayElements() ([]Expr, error) {
+	var els []Expr
+	for {
+		var el Expr
+		var err error
+		if p.cur().Type == TokenLBracket {
+			el, err = p.parseArrayBrackets()
+		} else {
+			el, err = p.parseExpr()
+		}
+		if err != nil {
+			return nil, err
+		}
+		els = append(els, el)
+		if !p.acceptType(TokenComma) {
+			return els, nil
+		}
+	}
 }
 
 func (p *parser) parseInTail(left Expr, not bool) (Expr, error) {
@@ -295,7 +323,8 @@ func (p *parser) parseOtherOp() (Expr, error) {
 	}
 	mark := p.depth
 	for p.cur().Type == TokenOp || p.cur().Type == TokenConcat {
-		if err := p.enter(); err != nil {
+		err = p.enter()
+		if err != nil {
 			return nil, err
 		}
 		op := p.advance().Val
@@ -319,7 +348,7 @@ func (p *parser) parseOtherOp() (Expr, error) {
 // parseAnyAll parses the right-hand "ANY/SOME/ALL (array | subquery)" of a
 // quantified comparison, the operator already consumed.
 func (p *parser) parseAnyAll(op string, left Expr) (Expr, error) {
-	any := p.isKw(kwAny) || p.isKw(kwSome)
+	isAny := p.isKw(kwAny) || p.isKw(kwSome)
 	p.advance() // ANY/SOME/ALL
 	if _, err := p.expectType(TokenLParen, "'(' after ANY/ALL"); err != nil {
 		return nil, err
@@ -341,7 +370,7 @@ func (p *parser) parseAnyAll(op string, left Expr) (Expr, error) {
 	if _, err := p.expectType(TokenRParen, "')'"); err != nil {
 		return nil, err
 	}
-	return &AnyAllExpr{Op: op, Any: any, Left: left, Right: right}, nil
+	return &AnyAllExpr{Op: op, Any: isAny, Left: left, Right: right}, nil
 }
 
 func (p *parser) parseAdditive() (Expr, error) {
@@ -448,49 +477,61 @@ func (p *parser) parsePostfix() (Expr, error) {
 	for {
 		// Each postfix suffix (::cast, [subscript], .field, COLLATE) nests one
 		// level deeper; bound the chain so it cannot outgrow recursive consumers.
-		if err := p.enter(); err != nil {
+		err = p.enter()
+		if err != nil {
 			return nil, err
 		}
-		if p.isWord("collate") {
-			p.advance()
-			coll, err := p.parseCollationName()
-			if err != nil {
-				return nil, err
-			}
-			e = &CollateExpr{Expr: e, Collation: coll}
-			continue
+		var done bool
+		e, done, err = p.postfixStep(e)
+		if err != nil {
+			return nil, err
 		}
-		switch p.cur().Type {
-		case TokenCast:
-			p.advance()
-			typ, err := p.parseTypeName()
-			if err != nil {
-				return nil, err
-			}
-			e = &CastExpr{Expr: e, Type: typ}
-		case TokenLBracket:
-			e, err = p.parseSubscript(e)
-			if err != nil {
-				return nil, err
-			}
-		case TokenDot:
-			// Field selection on a complex expression: (x).f, arr[1].f, f().f.
-			p.advance()
-			if p.cur().Type == TokenStar {
-				p.advance()
-				e = &FieldExpr{Expr: e, Field: "*"}
-			} else {
-				field, err := p.parseAttrName("field name after '.'")
-				if err != nil {
-					return nil, err
-				}
-				e = &FieldExpr{Expr: e, Field: field}
-			}
-		default:
+		if done {
 			p.depth = mark
 			return e, nil
 		}
 	}
+}
+
+// postfixStep applies the postfix suffix that follows e, if any. done is true
+// when no suffix follows.
+func (p *parser) postfixStep(e Expr) (next Expr, done bool, err error) {
+	if p.isWord("collate") {
+		p.advance()
+		var coll string
+		coll, err = p.parseCollationName()
+		if err != nil {
+			return nil, false, err
+		}
+		return &CollateExpr{Expr: e, Collation: coll}, false, nil
+	}
+	switch p.cur().Type {
+	case TokenCast:
+		p.advance()
+		var typ string
+		typ, err = p.parseTypeName()
+		if err != nil {
+			return nil, false, err
+		}
+		return &CastExpr{Expr: e, Type: typ}, false, nil
+	case TokenLBracket:
+		next, err = p.parseSubscript(e)
+		return next, false, err
+	case TokenDot:
+		// Field selection on a complex expression: (x).f, arr[1].f, f().f.
+		p.advance()
+		if p.cur().Type == TokenStar {
+			p.advance()
+			return &FieldExpr{Expr: e, Field: "*"}, false, nil
+		}
+		var field string
+		field, err = p.parseAttrName("field name after '.'")
+		if err != nil {
+			return nil, false, err
+		}
+		return &FieldExpr{Expr: e, Field: field}, false, nil
+	}
+	return e, true, nil
 }
 
 // parseCollationName reads a (possibly schema-qualified, possibly quoted)
@@ -501,12 +542,13 @@ func (p *parser) parseCollationName() (string, error) {
 		return "", p.errf(t, "expected a collation name")
 	}
 	p.advance()
-	name := t.Val
+	var name strings.Builder
+	name.WriteString(t.Val)
 	for p.cur().Type == TokenDot {
 		p.advance()
-		name += "." + p.advance().Val
+		name.WriteString("." + p.advance().Val)
 	}
-	return name, nil
+	return name.String(), nil
 }
 
 // parseSubscript parses one [i] or [lo:hi] suffix. Either slice bound may be
@@ -769,87 +811,112 @@ func (p *parser) parseCallTail(parts []string) (Expr, error) {
 		return nil, p.errf(p.cur(), "function name has too many qualifiers")
 	}
 	p.advance() // (
-	if fc.Schema == "" && isSpecialFunc(fc.Name) {
-		if err := p.parseSpecialArgs(fc); err != nil {
-			return nil, err
-		}
-	} else if p.cur().Type == TokenStar {
-		p.advance()
-		fc.Star = true
-	} else if p.cur().Type != TokenRParen {
-		fc.Distinct = p.acceptKw(kwDistinct)
-		p.acceptWord("variadic")
-		args, err := p.parseVariadicArgs()
-		if err != nil {
-			return nil, err
-		}
-		fc.Args = args
-		// Aggregate ORDER BY: array_agg(x ORDER BY y DESC).
-		if p.isKw(kwOrder) {
-			p.advance()
-			if !p.acceptKw(kwBy) {
-				return nil, p.errf(p.cur(), "expected BY after ORDER")
-			}
-			fc.OrderBy, err = p.parseOrderList()
-			if err != nil {
-				return nil, err
-			}
-		}
+	err := p.parseCallArgs(fc)
+	if err != nil {
+		return nil, err
 	}
-	if _, err := p.expectType(TokenRParen, "')' after function arguments"); err != nil {
+	_, err = p.expectType(TokenRParen, "')' after function arguments")
+	if err != nil {
 		return nil, err
 	}
 	// WITHIN GROUP (ORDER BY ...) for ordered-set aggregates.
 	if identIs(p.cur(), "within") {
 		p.advance()
-		if !p.acceptKw(kwGroup) {
-			return nil, p.errf(p.cur(), "expected GROUP after WITHIN")
-		}
-		if _, err := p.expectType(TokenLParen, "'(' after WITHIN GROUP"); err != nil {
-			return nil, err
-		}
-		if !(p.isKw(kwOrder)) {
-			return nil, p.errf(p.cur(), "expected ORDER BY in WITHIN GROUP")
-		}
-		p.advance()
-		if !p.acceptKw(kwBy) {
-			return nil, p.errf(p.cur(), "expected BY after ORDER")
-		}
-		og, err := p.parseOrderList()
+		fc.WithinGroup, err = p.parseWithinGroup()
 		if err != nil {
-			return nil, err
-		}
-		fc.WithinGroup = og
-		if _, err := p.expectType(TokenRParen, "')' to close WITHIN GROUP"); err != nil {
 			return nil, err
 		}
 	}
 	// FILTER (WHERE predicate).
 	if identIs(p.cur(), "filter") {
 		p.advance()
-		if _, err := p.expectType(TokenLParen, "'(' after FILTER"); err != nil {
-			return nil, err
-		}
-		if !p.acceptKw(kwWhere) {
-			return nil, p.errf(p.cur(), "expected WHERE in FILTER")
-		}
-		pred, err := p.parseExpr()
+		fc.Filter, err = p.parseFilter()
 		if err != nil {
-			return nil, err
-		}
-		fc.Filter = pred
-		if _, err := p.expectType(TokenRParen, "')' to close FILTER"); err != nil {
 			return nil, err
 		}
 	}
 	if p.acceptKw(kwOver) {
-		w, err := p.parseWindowSpec()
+		fc.Over, err = p.parseWindowSpec()
 		if err != nil {
 			return nil, err
 		}
-		fc.Over = w
 	}
 	return fc, nil
+}
+
+// parseCallArgs parses the arguments of the call fc, up to its ')'.
+func (p *parser) parseCallArgs(fc *FuncCall) error {
+	switch {
+	case fc.Schema == "" && isSpecialFunc(fc.Name):
+		return p.parseSpecialArgs(fc)
+	case p.cur().Type == TokenStar:
+		p.advance()
+		fc.Star = true
+		return nil
+	case p.cur().Type == TokenRParen:
+		return nil
+	}
+	fc.Distinct = p.acceptKw(kwDistinct)
+	p.acceptWord("variadic")
+	var err error
+	fc.Args, err = p.parseVariadicArgs()
+	if err != nil {
+		return err
+	}
+	// Aggregate ORDER BY: array_agg(x ORDER BY y DESC).
+	if p.isKw(kwOrder) {
+		p.advance()
+		if !p.acceptKw(kwBy) {
+			return p.errf(p.cur(), "expected BY after ORDER")
+		}
+		fc.OrderBy, err = p.parseOrderList()
+	}
+	return err
+}
+
+// parseWithinGroup parses the rest of WITHIN GROUP (ORDER BY ...).
+func (p *parser) parseWithinGroup() ([]OrderItem, error) {
+	if !p.acceptKw(kwGroup) {
+		return nil, p.errf(p.cur(), "expected GROUP after WITHIN")
+	}
+	if _, err := p.expectType(TokenLParen, "'(' after WITHIN GROUP"); err != nil {
+		return nil, err
+	}
+	if !p.isKw(kwOrder) {
+		return nil, p.errf(p.cur(), "expected ORDER BY in WITHIN GROUP")
+	}
+	p.advance()
+	if !p.acceptKw(kwBy) {
+		return nil, p.errf(p.cur(), "expected BY after ORDER")
+	}
+	og, err := p.parseOrderList()
+	if err != nil {
+		return nil, err
+	}
+	_, err = p.expectType(TokenRParen, "')' to close WITHIN GROUP")
+	if err != nil {
+		return nil, err
+	}
+	return og, nil
+}
+
+// parseFilter parses the rest of FILTER (WHERE predicate).
+func (p *parser) parseFilter() (Expr, error) {
+	if _, err := p.expectType(TokenLParen, "'(' after FILTER"); err != nil {
+		return nil, err
+	}
+	if !p.acceptKw(kwWhere) {
+		return nil, p.errf(p.cur(), "expected WHERE in FILTER")
+	}
+	pred, err := p.parseExpr()
+	if err != nil {
+		return nil, err
+	}
+	_, err = p.expectType(TokenRParen, "')' to close FILTER")
+	if err != nil {
+		return nil, err
+	}
+	return pred, nil
 }
 
 // parseVariadicArgs parses a function argument list allowing a VARIADIC marker
@@ -938,29 +1005,35 @@ func frameMode(t Token) (string, bool) {
 	return "", false
 }
 
+// parseFrameExtent parses the bounds of the frame f: start, or BETWEEN start
+// AND end.
+func (p *parser) parseFrameExtent(f *WindowFrame) error {
+	between := p.acceptKw(kwBetween)
+	start, err := p.parseFrameBound()
+	if err != nil {
+		return err
+	}
+	f.Start = start
+	if !between {
+		return nil
+	}
+	if !p.acceptKw(kwAnd) {
+		return p.errf(p.cur(), "expected AND in frame BETWEEN")
+	}
+	end, err := p.parseFrameBound()
+	if err != nil {
+		return err
+	}
+	f.End = &end
+	return nil
+}
+
 // parseFrame parses the body of a frame clause after the mode word, supporting
 // both the single-bound form and BETWEEN start AND end.
 func (p *parser) parseFrame(mode string) (*WindowFrame, error) {
 	f := &WindowFrame{Mode: mode}
-	if p.acceptKw(kwBetween) {
-		start, err := p.parseFrameBound()
-		if err != nil {
-			return nil, err
-		}
-		if !p.acceptKw(kwAnd) {
-			return nil, p.errf(p.cur(), "expected AND in frame BETWEEN")
-		}
-		end, err := p.parseFrameBound()
-		if err != nil {
-			return nil, err
-		}
-		f.Start, f.End = start, &end
-	} else {
-		start, err := p.parseFrameBound()
-		if err != nil {
-			return nil, err
-		}
-		f.Start = start
+	if err := p.parseFrameExtent(f); err != nil {
+		return nil, err
 	}
 	// Optional EXCLUDE clause — preserved verbatim so deparse stays faithful.
 	if identIs(p.cur(), "exclude") {

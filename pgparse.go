@@ -26,7 +26,9 @@ import (
 // tokBufPool recycles the token backing array across parses. The token slice is
 // pure scratch: the AST copies out the strings it keeps (identText / unquote),
 // so no Token value escapes a single Parse call and the buffer is safe to reuse.
-var tokBufPool = sync.Pool{New: func() any {
+//
+// A pool is shared by design: one per call would never reuse a buffer.
+var tokBufPool = sync.Pool{New: func() any { //nolint:gochecknoglobals // See above.
 	b := make([]Token, 0, 64)
 	return &b
 }}
@@ -60,7 +62,10 @@ func Parse(sql string) (res *ParseResult, err error) {
 // parseInternal does the real work without the panic guard, so the fuzz target
 // can surface any panic as a test failure rather than masking it.
 func parseInternal(sql string) (*ParseResult, error) {
-	bufp := tokBufPool.Get().(*[]Token)
+	bufp, ok := tokBufPool.Get().(*[]Token)
+	if !ok {
+		bufp = new([]Token)
+	}
 	toks, err := NewLexer(sql).tokenizeInto((*bufp)[:0])
 	// toks may have been reallocated to a larger backing array by append; keep
 	// whichever array we ended with so the pool retains the grown capacity.
