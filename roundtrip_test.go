@@ -138,3 +138,29 @@ func TestRoundTripTPCH(t *testing.T) {
 		})
 	})
 }
+
+func TestIdentifierCaseFolding(t *testing.T) {
+	Convey("Given SQL with unquoted mixed-case identifiers", t, func() {
+		cases := []struct{ in, want string }{
+			// Issue #4: an unquoted alias folds to lower case, it is not quoted.
+			{"SELECT b.spent FROM big_spenders B", "SELECT b.spent FROM big_spenders AS b"},
+			{"SELECT Foo FROM Users U WHERE U.Id = 1", "SELECT foo FROM users AS u WHERE u.id = 1"},
+			{"SELECT COUNT(*) AS Total FROM t", "SELECT count(*) AS total FROM t"},
+			{"SELECT * FROM Public.Orders", "SELECT * FROM public.orders"},
+			// A quoted identifier keeps its case.
+			{`SELECT "Foo" FROM "Users" AS "U"`, `SELECT "Foo" FROM "Users" AS "U"`},
+			// Only ASCII letters fold, as in PostgreSQL with UTF-8.
+			{"SELECT Ä FROM t", `SELECT "Ä" FROM t`},
+		}
+		for _, c := range cases {
+			Convey("When "+c.in+" is parsed and deparsed", func() {
+				res, err := Parse(c.in)
+				So(err, ShouldBeNil)
+
+				Convey("Then unquoted names fold and quoted names keep their case", func() {
+					So(deparseAll(res), ShouldEqual, c.want)
+				})
+			})
+		}
+	})
+}
