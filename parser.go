@@ -1209,7 +1209,23 @@ func identText(t Token) string {
 	if len(v) >= 2 && v[0] == '"' {
 		return strings.ReplaceAll(v[1:len(v)-1], `""`, `"`)
 	}
-	return v
+	return foldIdent(v)
+}
+
+// foldIdent folds an unquoted identifier to lower case, as PostgreSQL does:
+// B and b name the same object, but "B" does not. Only ASCII letters fold,
+// which matches downcase_identifier for multibyte encodings such as UTF-8.
+func foldIdent(v string) string {
+	if !hasUpper(v) {
+		return v
+	}
+	b := []byte(v)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
 }
 
 func sprintf(format string, args ...interface{}) string {
