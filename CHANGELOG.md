@@ -206,7 +206,8 @@ First stable release. The public API is now covered by Semantic Versioning.
   subqueries, set operations, window functions, the scalar expression grammar,
   and an idiomatic typed AST. No cgo, no WebAssembly runtime.
 
-[Unreleased]: https://github.com/zkrebbekx/pgparse/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/zkrebbekx/pgparse/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/zkrebbekx/pgparse/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/zkrebbekx/pgparse/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/zkrebbekx/pgparse/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/zkrebbekx/pgparse/compare/v1.1.1...v1.2.0
