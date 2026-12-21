@@ -1,6 +1,7 @@
 package pgparse
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -14,7 +15,8 @@ func TestSyntaxErrorPosition(t *testing.T) {
 			_, err := Parse(sql)
 			Convey("Then the SyntaxError reports line and column", func() {
 				So(err, ShouldNotBeNil)
-				se, ok := err.(*SyntaxError)
+				se := &SyntaxError{}
+				ok := errors.As(err, &se)
 				So(ok, ShouldBeTrue)
 				So(se.Line, ShouldEqual, 3)
 				So(se.Col, ShouldBeGreaterThan, 0)
@@ -59,7 +61,7 @@ func TestMaxInputBytes(t *testing.T) {
 				So(err.Error(), ShouldContainSubstring, "MaxInputBytes")
 			})
 		})
-		Convey("And a small input under the limit still parses", func() {
+		Convey("When a small input under the limit is parsed, then it parses", func() {
 			_, err := Parse("SELECT 1")
 			So(err, ShouldBeNil)
 		})

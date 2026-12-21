@@ -98,28 +98,8 @@ func (p *parser) parseOnConflict() (*OnConflict, error) {
 		return nil, p.errf(p.cur(), "expected CONFLICT after ON")
 	}
 	oc := &OnConflict{}
-	if p.acceptWord("on") || p.isWord("constraint") {
-		// ON CONFLICT ON CONSTRAINT name
-		if err := p.expectWord("constraint"); err != nil {
-			return nil, err
-		}
-		n, err := p.parseIdent("constraint name")
-		if err != nil {
-			return nil, err
-		}
-		oc.Constraint = n
-	} else if p.isColumnListAhead() {
-		cols, err := p.parseExprTargets()
-		if err != nil {
-			return nil, err
-		}
-		oc.Targets = cols
-		if p.acceptKw(kwWhere) {
-			oc.IndexWhere, err = p.parseExpr()
-			if err != nil {
-				return nil, err
-			}
-		}
+	if err := p.parseConflictTarget(oc); err != nil {
+		return nil, err
 	}
 	if !p.acceptKw(kwDo) {
 		return nil, p.errf(p.cur(), "expected DO in ON CONFLICT")
@@ -146,6 +126,26 @@ func (p *parser) parseOnConflict() (*OnConflict, error) {
 		}
 	}
 	return oc, nil
+}
+
+// parseConflictTarget parses the optional conflict target of oc:
+// ON CONSTRAINT name, or (targets) [WHERE predicate].
+func (p *parser) parseConflictTarget(oc *OnConflict) error {
+	var err error
+	switch {
+	case p.acceptWord("on") || p.isWord("constraint"):
+		err = p.expectWord("constraint")
+		if err != nil {
+			return err
+		}
+		oc.Constraint, err = p.parseIdent("constraint name")
+	case p.isColumnListAhead():
+		oc.Targets, err = p.parseExprTargets()
+		if err == nil && p.acceptKw(kwWhere) {
+			oc.IndexWhere, err = p.parseExpr()
+		}
+	}
+	return err
 }
 
 // parseUpdate parses UPDATE table SET ... [FROM ...] [WHERE ...] [RETURNING ...].

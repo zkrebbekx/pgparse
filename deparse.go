@@ -47,6 +47,8 @@ func (d *deparser) node(n Node) {
 		d.alter(x)
 	case *RawStmt:
 		d.ws(x.SQL)
+	case *WindowDef:
+		d.windowSpec(x)
 	case Expr:
 		d.expr(x)
 	case TableExpr:
@@ -89,37 +91,51 @@ func (d *deparser) with(ctes []*CTE) {
 
 func (d *deparser) selectStmt(s *SelectStmt) {
 	d.with(s.With)
-	if s.Values != nil {
-		d.ws("VALUES ")
-		for i, row := range s.Values {
-			if i > 0 {
-				d.ws(", ")
-			}
-			d.ws("(")
-			d.exprList(row)
-			d.ws(")")
-		}
-		d.tail(s)
-		return
+	switch {
+	case s.Values != nil:
+		d.values(s.Values)
+	case s.SetOp != SetOpNone:
+		d.setOp(s)
+	default:
+		d.selectCore(s)
 	}
-	if s.SetOp != SetOpNone {
-		d.setOperand(s.Left)
-		switch s.SetOp {
-		case SetOpUnion:
-			d.ws(" UNION ")
-		case SetOpIntersect:
-			d.ws(" INTERSECT ")
-		case SetOpExcept:
-			d.ws(" EXCEPT ")
-		}
-		if s.SetAll {
-			d.ws("ALL ")
-		}
-		d.setOperand(s.Right)
-		d.tail(s)
-		return
-	}
+	d.tail(s)
+}
 
+// values renders VALUES (row), (row), ...
+func (d *deparser) values(rows [][]Expr) {
+	d.ws("VALUES ")
+	for i, row := range rows {
+		if i > 0 {
+			d.ws(", ")
+		}
+		d.ws("(")
+		d.exprList(row)
+		d.ws(")")
+	}
+}
+
+// setOp renders left UNION|INTERSECT|EXCEPT [ALL] right.
+func (d *deparser) setOp(s *SelectStmt) {
+	d.setOperand(s.Left)
+	switch s.SetOp {
+	case SetOpNone:
+		// selectStmt sends a select without a set operation to selectCore.
+	case SetOpUnion:
+		d.ws(" UNION ")
+	case SetOpIntersect:
+		d.ws(" INTERSECT ")
+	case SetOpExcept:
+		d.ws(" EXCEPT ")
+	}
+	if s.SetAll {
+		d.ws("ALL ")
+	}
+	d.setOperand(s.Right)
+}
+
+// selectCore renders SELECT ... up to and including the WINDOW clause.
+func (d *deparser) selectCore(s *SelectStmt) {
 	d.ws("SELECT ")
 	if s.Distinct {
 		d.ws("DISTINCT ")
@@ -143,18 +159,12 @@ func (d *deparser) selectStmt(s *SelectStmt) {
 			d.table(t)
 		}
 	}
-	if s.Where != nil {
-		d.ws(" WHERE ")
-		d.expr(s.Where)
-	}
+	d.clause(" WHERE ", s.Where)
 	if len(s.GroupBy) > 0 {
 		d.ws(" GROUP BY ")
 		d.exprList(s.GroupBy)
 	}
-	if s.Having != nil {
-		d.ws(" HAVING ")
-		d.expr(s.Having)
-	}
+	d.clause(" HAVING ", s.Having)
 	if len(s.Window) > 0 {
 		d.ws(" WINDOW ")
 		for i, w := range s.Window {
@@ -166,7 +176,14 @@ func (d *deparser) selectStmt(s *SelectStmt) {
 			d.windowSpec(w)
 		}
 	}
-	d.tail(s)
+}
+
+// clause renders keyword and e, or nothing when e is nil.
+func (d *deparser) clause(keyword string, e Expr) {
+	if e != nil {
+		d.ws(keyword)
+		d.expr(e)
+	}
 }
 
 // setOperand renders one operand of a set operation, wrapping it in parentheses
@@ -371,15 +388,7 @@ func (d *deparser) table(t TableExpr) {
 	switch x := t.(type) {
 	case *TableName:
 		d.tableName(x)
-		if x.Alias != "" {
-			d.ws(" AS ")
-			d.ws(quoteIdent(x.Alias))
-			if len(x.ColumnAliases) > 0 {
-				d.ws(" (")
-				d.identList(x.ColumnAliases)
-				d.ws(")")
-			}
-		}
+		d.alias(x.Alias, x.ColumnAliases)
 	case *SubqueryTable:
 		if x.Lateral {
 			d.ws("LATERAL ")
@@ -387,39 +396,51 @@ func (d *deparser) table(t TableExpr) {
 		d.ws("(")
 		d.selectStmt(x.Select)
 		d.ws(")")
-		if x.Alias != "" {
-			d.ws(" AS ")
-			d.ws(quoteIdent(x.Alias))
-			if len(x.Columns) > 0 {
-				d.ws(" (")
-				d.identList(x.Columns)
-				d.ws(")")
-			}
-		}
+		d.alias(x.Alias, x.Columns)
 	case *JoinExpr:
 		d.join(x)
 	case *FuncTable:
-		if x.Lateral {
-			d.ws("LATERAL ")
-		}
-		d.expr(x.Func)
-		if x.Ordinality {
-			d.ws(" WITH ORDINALITY")
-		}
-		if x.Alias != "" || x.ColumnsText != "" || len(x.Columns) > 0 {
-			d.ws(" AS ")
-			if x.Alias != "" {
-				d.ws(quoteIdent(x.Alias))
-			}
-			switch {
-			case x.ColumnsText != "":
-				d.ws(x.ColumnsText) // verbatim, preserves column types
-			case len(x.Columns) > 0:
-				d.ws("(")
-				d.identList(x.Columns)
-				d.ws(")")
-			}
-		}
+		d.funcTable(x)
+	}
+}
+
+// funcTable renders a set-returning function as a FROM item.
+func (d *deparser) funcTable(x *FuncTable) {
+	if x.Lateral {
+		d.ws("LATERAL ")
+	}
+	d.expr(x.Func)
+	if x.Ordinality {
+		d.ws(" WITH ORDINALITY")
+	}
+	if x.Alias == "" && x.ColumnsText == "" && len(x.Columns) == 0 {
+		return
+	}
+	d.ws(" AS ")
+	if x.Alias != "" {
+		d.ws(quoteIdent(x.Alias))
+	}
+	switch {
+	case x.ColumnsText != "":
+		d.ws(x.ColumnsText) // verbatim, preserves column types
+	case len(x.Columns) > 0:
+		d.ws("(")
+		d.identList(x.Columns)
+		d.ws(")")
+	}
+}
+
+// alias renders " AS alias [(cols)]", or nothing when alias is empty.
+func (d *deparser) alias(alias string, cols []string) {
+	if alias == "" {
+		return
+	}
+	d.ws(" AS ")
+	d.ws(quoteIdent(alias))
+	if len(cols) > 0 {
+		d.ws(" (")
+		d.identList(cols)
+		d.ws(")")
 	}
 }
 
@@ -468,19 +489,12 @@ func (d *deparser) tableName(t *TableName) {
 // Expressions
 // ---------------------------------------------------------------------------
 
-func (d *deparser) expr(e Expr) {
+// expr renders e. It has one case for each Expr type, and exhaustive checks
+// that none is missing.
+func (d *deparser) expr(e Expr) { //nolint:funlen // See above.
 	switch x := e.(type) {
 	case *ColumnRef:
-		for i, p := range x.Parts {
-			if i > 0 {
-				d.ws(".")
-			}
-			if p == "*" {
-				d.ws("*")
-			} else {
-				d.ws(quoteIdent(p))
-			}
-		}
+		d.columnRef(x)
 	case *Star:
 		d.ws("*")
 	case *Literal:
@@ -495,21 +509,7 @@ func (d *deparser) expr(e Expr) {
 		d.ws(" ")
 		d.expr(x.Right)
 	case *UnaryExpr:
-		if isWordOp(x.Op) {
-			d.ws(x.Op)
-			d.ws(" ")
-		} else {
-			d.ws(x.Op)
-			// A space keeps a symbolic prefix operator from merging with an
-			// operand that itself begins with an operator character: ~ ~ x would
-			// otherwise emit ~~x (one operator token), - -x would emit --x (a line
-			// comment), and -* would emit -* (one operator). All three fail to
-			// re-parse.
-			if startsWithOpChar(x.Operand) {
-				d.ws(" ")
-			}
-		}
-		d.expr(x.Operand)
+		d.unary(x)
 	case *FuncCall:
 		d.funcCall(x)
 	case *CaseExpr:
@@ -521,17 +521,7 @@ func (d *deparser) expr(e Expr) {
 		d.ws(x.Type)
 		d.ws(")")
 	case *InExpr:
-		d.expr(x.Expr)
-		if x.Not {
-			d.ws(" NOT")
-		}
-		d.ws(" IN (")
-		if x.Subquery != nil {
-			d.selectStmt(x.Subquery)
-		} else {
-			d.exprList(x.List)
-		}
-		d.ws(")")
+		d.in(x)
 	case *BetweenExpr:
 		d.expr(x.Expr)
 		if x.Not {
@@ -542,85 +532,26 @@ func (d *deparser) expr(e Expr) {
 		d.ws(" AND ")
 		d.expr(x.High)
 	case *IsExpr:
-		d.expr(x.Expr)
-		d.ws(" IS ")
-		if x.Not {
-			d.ws("NOT ")
-		}
-		switch x.Kind {
-		case LitNull:
-			d.ws("NULL")
-		case LitBool:
-			if x.Bool {
-				d.ws("TRUE")
-			} else {
-				d.ws("FALSE")
-			}
-		}
+		d.is(x)
 	case *LikeExpr:
-		d.expr(x.Expr)
-		if x.Not {
-			d.ws(" NOT")
-		}
-		if x.ILike {
-			d.ws(" ILIKE ")
-		} else {
-			d.ws(" LIKE ")
-		}
-		d.expr(x.Pattern)
+		d.like(x)
 	case *SubqueryExpr:
-		d.ws("(")
-		d.selectStmt(x.Select)
-		d.ws(")")
+		d.subquery("(", x.Select)
 	case *ExistsExpr:
 		if x.Not {
 			d.ws("NOT ")
 		}
-		d.ws("EXISTS (")
-		d.selectStmt(x.Select)
-		d.ws(")")
+		d.subquery("EXISTS (", x.Select)
 	case *ParenExpr:
 		d.ws("(")
 		d.expr(x.Expr)
 		d.ws(")")
 	case *SubscriptExpr:
-		d.expr(x.Base)
-		d.ws("[")
-		if x.Lower != nil {
-			d.expr(x.Lower)
-		}
-		if x.Slice {
-			d.ws(":")
-			if x.Upper != nil {
-				d.expr(x.Upper)
-			}
-		}
-		d.ws("]")
+		d.subscript(x)
 	case *AnyAllExpr:
-		d.expr(x.Left)
-		d.ws(" ")
-		d.ws(x.Op)
-		if x.Any {
-			d.ws(" ANY (")
-		} else {
-			d.ws(" ALL (")
-		}
-		if sq, ok := x.Right.(*SubqueryExpr); ok {
-			d.selectStmt(sq.Select)
-		} else {
-			d.expr(x.Right)
-		}
-		d.ws(")")
+		d.anyAll(x)
 	case *ArrayExpr:
-		if x.Subquery != nil {
-			d.ws("ARRAY(")
-			d.selectStmt(x.Subquery)
-			d.ws(")")
-		} else {
-			d.ws("ARRAY[")
-			d.exprList(x.Elements)
-			d.ws("]")
-		}
+		d.array(x)
 	case *IsDistinctExpr:
 		d.expr(x.Left)
 		if x.Not {
@@ -648,21 +579,142 @@ func (d *deparser) expr(e Expr) {
 	case *FieldExpr:
 		d.expr(x.Expr)
 		d.ws(".")
-		if x.Field == "*" {
-			d.ws("*")
+		d.ident(x.Field)
+	}
+}
+
+// ident renders an identifier part, or a bare * for a whole-row reference.
+func (d *deparser) ident(p string) {
+	if p == "*" {
+		d.ws("*")
+	} else {
+		d.ws(quoteIdent(p))
+	}
+}
+
+// subquery renders open, the select, and ")".
+func (d *deparser) subquery(open string, s *SelectStmt) {
+	d.ws(open)
+	d.selectStmt(s)
+	d.ws(")")
+}
+
+func (d *deparser) columnRef(x *ColumnRef) {
+	for i, p := range x.Parts {
+		if i > 0 {
+			d.ws(".")
+		}
+		d.ident(p)
+	}
+}
+
+func (d *deparser) unary(x *UnaryExpr) {
+	d.ws(x.Op)
+	// A word operator (NOT) needs a space. So does a symbolic prefix operator
+	// before an operand that itself begins with an operator character: ~ ~ x
+	// would otherwise emit ~~x (one operator token), - -x would emit --x (a
+	// line comment), and -* would emit -* (one operator). All three fail to
+	// re-parse.
+	if isWordOp(x.Op) || startsWithOpChar(x.Operand) {
+		d.ws(" ")
+	}
+	d.expr(x.Operand)
+}
+
+func (d *deparser) in(x *InExpr) {
+	d.expr(x.Expr)
+	if x.Not {
+		d.ws(" NOT")
+	}
+	d.ws(" IN (")
+	if x.Subquery != nil {
+		d.selectStmt(x.Subquery)
+	} else {
+		d.exprList(x.List)
+	}
+	d.ws(")")
+}
+
+func (d *deparser) is(x *IsExpr) {
+	d.expr(x.Expr)
+	d.ws(" IS ")
+	if x.Not {
+		d.ws("NOT ")
+	}
+	switch x.Kind {
+	case LitNull:
+		d.ws("NULL")
+	case LitBool:
+		if x.Bool {
+			d.ws("TRUE")
 		} else {
-			d.ws(quoteIdent(x.Field))
+			d.ws("FALSE")
+		}
+	case LitInt, LitFloat, LitString:
+		// The parser builds IS only with NULL, TRUE or FALSE.
+	}
+}
+
+func (d *deparser) like(x *LikeExpr) {
+	d.expr(x.Expr)
+	if x.Not {
+		d.ws(" NOT")
+	}
+	if x.ILike {
+		d.ws(" ILIKE ")
+	} else {
+		d.ws(" LIKE ")
+	}
+	d.expr(x.Pattern)
+}
+
+func (d *deparser) subscript(x *SubscriptExpr) {
+	d.expr(x.Base)
+	d.ws("[")
+	if x.Lower != nil {
+		d.expr(x.Lower)
+	}
+	if x.Slice {
+		d.ws(":")
+		if x.Upper != nil {
+			d.expr(x.Upper)
 		}
 	}
+	d.ws("]")
+}
+
+func (d *deparser) anyAll(x *AnyAllExpr) {
+	d.expr(x.Left)
+	d.ws(" ")
+	d.ws(x.Op)
+	if x.Any {
+		d.ws(" ANY (")
+	} else {
+		d.ws(" ALL (")
+	}
+	if sq, ok := x.Right.(*SubqueryExpr); ok {
+		d.selectStmt(sq.Select)
+	} else {
+		d.expr(x.Right)
+	}
+	d.ws(")")
+}
+
+func (d *deparser) array(x *ArrayExpr) {
+	if x.Subquery != nil {
+		d.subquery("ARRAY(", x.Subquery)
+		return
+	}
+	d.ws("ARRAY[")
+	d.exprList(x.Elements)
+	d.ws("]")
 }
 
 func (d *deparser) literal(l *Literal) {
 	switch l.Kind {
 	case LitNull:
 		d.ws("NULL")
-	case LitBool:
-		d.ws(l.Val)
-	case LitInt, LitFloat:
+	case LitBool, LitInt, LitFloat:
 		d.ws(l.Val)
 	case LitString:
 		d.ws("'")
@@ -714,7 +766,7 @@ func (d *deparser) funcCall(f *FuncCall) {
 // fall back to the generic rendering when the argument shape is unexpected.
 func (d *deparser) specialFunc(f *FuncCall) bool {
 	switch strings.ToLower(f.Name) {
-	case "extract":
+	case fnExtract:
 		if len(f.Args) != 2 {
 			return false
 		}
@@ -729,7 +781,7 @@ func (d *deparser) specialFunc(f *FuncCall) bool {
 		d.expr(f.Args[1])
 		d.ws(")")
 		return true
-	case "position":
+	case fnPosition:
 		if len(f.Args) != 2 {
 			return false
 		}
@@ -755,16 +807,17 @@ func (d *deparser) specialFunc(f *FuncCall) bool {
 		}
 		d.ws(")")
 		return true
-	case "trim":
+	case fnTrim:
 		d.ws(f.Name)
 		d.ws("(")
-		if len(f.Args) == 2 {
+		switch len(f.Args) {
+		case 2:
 			d.expr(f.Args[0])
 			d.ws(" FROM ")
 			d.expr(f.Args[1])
-		} else if len(f.Args) == 1 {
+		case 1:
 			d.expr(f.Args[0])
-		} else {
+		default:
 			return false
 		}
 		d.ws(")")
@@ -939,6 +992,10 @@ func startsWithOpChar(e Expr) bool {
 		return startsWithOpChar(x.Expr)
 	case *CollateExpr:
 		return startsWithOpChar(x.Expr)
+	case *ColumnRef, *Literal, *Param, *BinaryExpr, *FuncCall, *CaseExpr,
+		*CastExpr, *InExpr, *BetweenExpr, *IsExpr, *LikeExpr, *SubqueryExpr,
+		*ExistsExpr, *ParenExpr, *AnyAllExpr, *ArrayExpr, *IsDistinctExpr,
+		*RowExpr, *GroupingExpr:
 	}
 	return false
 }
@@ -948,11 +1005,11 @@ func startsWithOpChar(e Expr) bool {
 func isWordOp(op string) bool {
 	for i := 0; i < len(op); i++ {
 		c := op[i]
-		if !(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') {
+		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') {
 			return false
 		}
 	}
-	return len(op) > 0
+	return op != ""
 }
 
 // quoteIdent double-quotes an identifier only when it is not a safe bare

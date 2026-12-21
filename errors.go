@@ -30,14 +30,14 @@ func newSyntaxError(src string, pos int, msg string) *SyntaxError {
 }
 
 // lineCol returns the 1-based line and column for a byte offset in src.
-func lineCol(src string, pos int) (int, int) {
+func lineCol(src string, pos int) (line, col int) {
 	if pos < 0 {
 		return 0, 0
 	}
 	if pos > len(src) {
 		pos = len(src)
 	}
-	line := 1 + strings.Count(src[:pos], "\n")
-	col := pos - (strings.LastIndexByte(src[:pos], '\n') + 1) + 1
+	line = 1 + strings.Count(src[:pos], "\n")
+	col = pos - (strings.LastIndexByte(src[:pos], '\n') + 1) + 1
 	return line, col
 }

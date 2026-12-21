@@ -3,19 +3,21 @@ package pgparse
 // TokenType enumerates the lexical categories the scanner produces.
 type TokenType uint8
 
+// The token types.
 const (
-	// Special
+	// TokenEOF ends the token stream.
 	TokenEOF TokenType = iota
+	// TokenError is a lexical error. Its Val is the message.
 	TokenError
 
-	// Literals & identifiers
+	// TokenIdent through TokenKeyword are literals, identifiers and keywords.
 	TokenIdent  // foo, "Foo", schema.table
 	TokenString // 'abc'
 	TokenNumber // 42, 3.14, 1e10
 	TokenParam  // $1
 	TokenKeyword
 
-	// Punctuation
+	// TokenComma through TokenStar are punctuation.
 	TokenComma     // ,
 	TokenSemicolon // ;
 	TokenLParen    // (
@@ -25,7 +27,7 @@ const (
 	TokenDot       // .
 	TokenStar      // *
 
-	// Operators
+	// TokenPlus through TokenOp are operators.
 	TokenPlus    // +
 	TokenMinus   // -
 	TokenSlash   // /
@@ -128,28 +130,148 @@ const (
 	kwDrop
 )
 
-// keywords maps lowercase keyword text to its interned id. Lookup is the only
-// allocation-free way to distinguish keywords from identifiers.
-var keywords = map[string]keyword{
-	"select": kwSelect, "from": kwFrom, "where": kwWhere, "group": kwGroup,
-	"by": kwBy, "having": kwHaving, "order": kwOrder, "limit": kwLimit,
-	"offset": kwOffset, "as": kwAs, "and": kwAnd, "or": kwOr, "not": kwNot,
-	"null": kwNull, "true": kwTrue, "false": kwFalse, "is": kwIs, "in": kwIn,
-	"like": kwLike, "ilike": kwILike, "between": kwBetween, "case": kwCase,
-	"when": kwWhen, "then": kwThen, "else": kwElse, "end": kwEnd, "cast": kwCast,
-	"distinct": kwDistinct, "all": kwAll, "join": kwJoin, "inner": kwInner,
-	"left": kwLeft, "right": kwRight, "full": kwFull, "cross": kwCross,
-	"outer": kwOuter, "on": kwOn, "using": kwUsing, "union": kwUnion,
-	"intersect": kwIntersect, "except": kwExcept, "with": kwWith,
-	"recursive": kwRecursive, "insert": kwInsert, "into": kwInto,
-	"values": kwValues, "update": kwUpdate, "set": kwSet, "delete": kwDelete,
-	"returning": kwReturning, "conflict": kwConflict, "do": kwDo,
-	"nothing": kwNothing, "asc": kwAsc, "desc": kwDesc, "nulls": kwNulls,
-	"first": kwFirst, "last": kwLast, "over": kwOver, "partition": kwPartition,
-	"exists": kwExists, "any": kwAny, "some": kwSome, "array": kwArray,
-	"interval": kwInterval, "default": kwDefault, "create": kwCreate,
-	"alter": kwAlter, "drop": kwDrop,
-}
-
 // lookupKeyword returns the keyword id for a lowercase identifier, or kwNone.
-func lookupKeyword(lower string) keyword { return keywords[lower] }
+// The switch compiles to a search over constant strings and allocates nothing.
+func lookupKeyword(lower string) keyword { //nolint:funlen // A flat table with one case for each keyword.
+	switch lower {
+	case "select":
+		return kwSelect
+	case "from":
+		return kwFrom
+	case "where":
+		return kwWhere
+	case "group":
+		return kwGroup
+	case "by":
+		return kwBy
+	case "having":
+		return kwHaving
+	case "order":
+		return kwOrder
+	case "limit":
+		return kwLimit
+	case "offset":
+		return kwOffset
+	case "as":
+		return kwAs
+	case "and":
+		return kwAnd
+	case "or":
+		return kwOr
+	case "not":
+		return kwNot
+	case "null":
+		return kwNull
+	case "true":
+		return kwTrue
+	case "false":
+		return kwFalse
+	case "is":
+		return kwIs
+	case "in":
+		return kwIn
+	case "like":
+		return kwLike
+	case "ilike":
+		return kwILike
+	case "between":
+		return kwBetween
+	case "case":
+		return kwCase
+	case "when":
+		return kwWhen
+	case "then":
+		return kwThen
+	case "else":
+		return kwElse
+	case "end":
+		return kwEnd
+	case "cast":
+		return kwCast
+	case "distinct":
+		return kwDistinct
+	case "all":
+		return kwAll
+	case "join":
+		return kwJoin
+	case "inner":
+		return kwInner
+	case "left":
+		return kwLeft
+	case "right":
+		return kwRight
+	case "full":
+		return kwFull
+	case "cross":
+		return kwCross
+	case "outer":
+		return kwOuter
+	case "on":
+		return kwOn
+	case "using":
+		return kwUsing
+	case "union":
+		return kwUnion
+	case "intersect":
+		return kwIntersect
+	case "except":
+		return kwExcept
+	case "with":
+		return kwWith
+	case "recursive":
+		return kwRecursive
+	case "insert":
+		return kwInsert
+	case "into":
+		return kwInto
+	case "values":
+		return kwValues
+	case "update":
+		return kwUpdate
+	case "set":
+		return kwSet
+	case "delete":
+		return kwDelete
+	case "returning":
+		return kwReturning
+	case "conflict":
+		return kwConflict
+	case "do":
+		return kwDo
+	case "nothing":
+		return kwNothing
+	case "asc":
+		return kwAsc
+	case "desc":
+		return kwDesc
+	case "nulls":
+		return kwNulls
+	case "first":
+		return kwFirst
+	case "last":
+		return kwLast
+	case "over":
+		return kwOver
+	case "partition":
+		return kwPartition
+	case "exists":
+		return kwExists
+	case "any":
+		return kwAny
+	case "some":
+		return kwSome
+	case "array":
+		return kwArray
+	case "interval":
+		return kwInterval
+	case "default":
+		return kwDefault
+	case "create":
+		return kwCreate
+	case "alter":
+		return kwAlter
+	case "drop":
+		return kwDrop
+	}
+	return kwNone
+}

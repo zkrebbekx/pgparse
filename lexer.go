@@ -21,7 +21,7 @@ func NewLexer(src string) *Lexer { return &Lexer{src: src} }
 // callers parsing untrusted SQL. Raise or lower it at startup if you handle
 // legitimately larger (or want to cap smaller) statements; it is read without
 // synchronisation, so set it before concurrent use.
-var MaxInputBytes = 16 << 20 // 16 MiB
+var MaxInputBytes = 16 << 20 //nolint:gochecknoglobals // Public API: a limit the caller sets at startup. 16 MiB.
 
 // Tokenize scans the entire input into a token slice terminated by TokenEOF.
 // The slice is pre-sized from the input length to minimise reallocation.
@@ -30,31 +30,6 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 		return nil, &SyntaxError{Pos: 0, Msg: fmt.Sprintf("input of %d bytes exceeds MaxInputBytes (%d)", len(l.src), MaxInputBytes)}
 	}
 	return l.tokenizeInto(make([]Token, 0, len(l.src)/4+8))
-}
-
-// tokenizeInto scans the entire input, appending tokens to dst (which the
-// caller has pre-sliced to length 0). It returns the grown slice. The internal
-// parse path passes a pooled buffer here to avoid a per-parse backing-array
-// allocation; the buffer must already have passed the MaxInputBytes check.
-func (l *Lexer) tokenizeInto(dst []Token) ([]Token, error) {
-	if len(l.src) > MaxInputBytes {
-		return nil, &SyntaxError{Pos: 0, Msg: fmt.Sprintf("input of %d bytes exceeds MaxInputBytes (%d)", len(l.src), MaxInputBytes)}
-	}
-	toks := dst
-	for {
-		t := l.Next()
-		if t.Type == TokenError {
-			return toks, newSyntaxError(l.src, t.Pos, t.Val)
-		}
-		toks = append(toks, t)
-		if t.Type == TokenEOF {
-			return toks, nil
-		}
-	}
-}
-
-func (l *Lexer) errTok(pos int, msg string) Token {
-	return Token{Type: TokenError, Val: msg, Pos: pos}
 }
 
 // Next returns the next token, skipping whitespace and comments.
@@ -84,6 +59,31 @@ func (l *Lexer) Next() Token {
 		return l.scanIdent(start)
 	}
 	return l.scanOperator(start)
+}
+
+// tokenizeInto scans the entire input, appending tokens to dst (which the
+// caller has pre-sliced to length 0). It returns the grown slice. The internal
+// parse path passes a pooled buffer here to avoid a per-parse backing-array
+// allocation; the buffer must already have passed the MaxInputBytes check.
+func (l *Lexer) tokenizeInto(dst []Token) ([]Token, error) {
+	if len(l.src) > MaxInputBytes {
+		return nil, &SyntaxError{Pos: 0, Msg: fmt.Sprintf("input of %d bytes exceeds MaxInputBytes (%d)", len(l.src), MaxInputBytes)}
+	}
+	toks := dst
+	for {
+		t := l.Next()
+		if t.Type == TokenError {
+			return toks, newSyntaxError(l.src, t.Pos, t.Val)
+		}
+		toks = append(toks, t)
+		if t.Type == TokenEOF {
+			return toks, nil
+		}
+	}
+}
+
+func (l *Lexer) errTok(pos int, msg string) Token {
+	return Token{Type: TokenError, Val: msg, Pos: pos}
 }
 
 func (l *Lexer) skipTrivia() {
@@ -301,35 +301,42 @@ func (l *Lexer) scanOperator(start int) Token {
 	}
 	run := l.src[start:end]
 	l.pos = end
+	return Token{Type: operatorType(run), Val: run, Pos: start}
+}
+
+// operatorType returns the token type of a run of operator characters: a
+// dedicated type for an arithmetic, comparison or concatenation operator, and
+// TokenOp for any other operator.
+func operatorType(run string) TokenType {
 	switch run {
 	case "+":
-		return Token{Type: TokenPlus, Val: run, Pos: start}
+		return TokenPlus
 	case "-":
-		return Token{Type: TokenMinus, Val: run, Pos: start}
+		return TokenMinus
 	case "*":
-		return Token{Type: TokenStar, Val: run, Pos: start}
+		return TokenStar
 	case "/":
-		return Token{Type: TokenSlash, Val: run, Pos: start}
+		return TokenSlash
 	case "%":
-		return Token{Type: TokenPercent, Val: run, Pos: start}
+		return TokenPercent
 	case "^":
-		return Token{Type: TokenCaret, Val: run, Pos: start}
+		return TokenCaret
 	case "=":
-		return Token{Type: TokenEq, Val: run, Pos: start}
+		return TokenEq
 	case "<":
-		return Token{Type: TokenLt, Val: run, Pos: start}
+		return TokenLt
 	case ">":
-		return Token{Type: TokenGt, Val: run, Pos: start}
+		return TokenGt
 	case "<=":
-		return Token{Type: TokenLte, Val: run, Pos: start}
+		return TokenLte
 	case ">=":
-		return Token{Type: TokenGte, Val: run, Pos: start}
+		return TokenGte
 	case "<>", "!=":
-		return Token{Type: TokenNeq, Val: run, Pos: start}
+		return TokenNeq
 	case "||":
-		return Token{Type: TokenConcat, Val: run, Pos: start}
+		return TokenConcat
 	}
-	return Token{Type: TokenOp, Val: run, Pos: start}
+	return TokenOp
 }
 
 // isOpChar reports whether c is a PostgreSQL operator character.
@@ -341,9 +348,11 @@ func isOpChar(c byte) bool {
 	return false
 }
 
-func isDigit(c byte) bool      { return c >= '0' && c <= '9' }
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
 func isIdentStart(c byte) bool { return c == '_' || (c|0x20 >= 'a' && c|0x20 <= 'z') || c >= 0x80 }
-func isIdentPart(c byte) bool  { return isIdentStart(c) || isDigit(c) || c == '$' }
+
+func isIdentPart(c byte) bool { return isIdentStart(c) || isDigit(c) || c == '$' }
 
 // isDollarTagChar reports whether c may appear in a dollar-quote tag (no '$').
 func isDollarTagChar(c byte) bool { return isIdentStart(c) || isDigit(c) }

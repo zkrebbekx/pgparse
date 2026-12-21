@@ -11,9 +11,10 @@ import (
 	"fmt"
 	"os"
 
-	gosqlx "github.com/ajitpratap0/GoSQLX/pkg/gosqlx"
+	"github.com/ajitpratap0/GoSQLX/pkg/gosqlx"
 	wasmpg "github.com/wasilibs/go-pgquery"
 	"github.com/zkrebbekx/pgparse"
+
 	"github.com/zkrebbekx/pgparse/comparison/internal/probe"
 )
 
@@ -32,12 +33,17 @@ func main() {
 		parse = func(s string) (any, error) { return wasmpg.Parse(s) }
 	case "gosqlx":
 		parse = func(s string) (any, error) {
-			defer func() { recover() }()
+			// GoSQLX panics on some inputs; count a panic as a failed parse.
+			defer func() { _ = recover() }()
 			return gosqlx.Parse(s)
 		}
 	default:
 		fmt.Fprintln(os.Stderr, "unknown engine:", *engine)
 		os.Exit(2)
 	}
-	probe.Run(*engine, parse, *conc, *iters, *corpus)
+	cfg := probe.Config{Engine: *engine, Parse: parse, Conc: *conc, Iters: *iters, Corpus: *corpus}
+	if err := probe.Run(os.Stdout, cfg); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 }

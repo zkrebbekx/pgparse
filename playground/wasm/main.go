@@ -7,11 +7,11 @@
 package main
 
 import (
+	"errors"
 	"reflect"
 	"strings"
-	"time"
-
 	"syscall/js"
+	"time"
 
 	"github.com/zkrebbekx/pgparse"
 )
@@ -28,7 +28,7 @@ func main() {
 	select {} // keep the Go runtime alive
 }
 
-// analyze(sql) -> { ok, error?, mutates, statements: [{class, classLabel, deparsed, ast}] }
+// analyze(sql) -> { ok, error?, mutates, statements: [{class, classLabel, deparsed, ast}] }.
 func analyze(_ js.Value, args []js.Value) any {
 	if len(args) == 0 {
 		return map[string]any{"ok": false, "error": "no input"}
@@ -37,7 +37,7 @@ func analyze(_ js.Value, args []js.Value) any {
 	res, err := pgparse.Parse(sql)
 	if err != nil {
 		out := map[string]any{"ok": false, "error": err.Error()}
-		if se, isSyntax := err.(*pgparse.SyntaxError); isSyntax {
+		if se, isSyntax := errors.AsType[*pgparse.SyntaxError](err); isSyntax {
 			out["offset"] = se.Pos
 			out["line"] = se.Line
 			out["col"] = se.Col
@@ -92,9 +92,9 @@ func classLabel(c pgparse.StmtClass) string {
 		return "Changes schema (DDL)"
 	case pgparse.ClassTransaction:
 		return "Transaction control"
-	default:
-		return "Utility / admin"
+	case pgparse.ClassUtility:
 	}
+	return "Utility / admin"
 }
 
 func classEmoji(c pgparse.StmtClass) string {
@@ -107,9 +107,9 @@ func classEmoji(c pgparse.StmtClass) string {
 		return "🏗️"
 	case pgparse.ClassTransaction:
 		return "🔁"
-	default:
-		return "⚙️"
+	case pgparse.ClassUtility:
 	}
+	return "⚙️"
 }
 
 // nodeToJS converts an AST node to a JS-friendly tree using reflection. Each
@@ -121,7 +121,7 @@ func refToAny(v reflect.Value) any {
 	switch v.Kind() {
 	case reflect.Invalid:
 		return nil
-	case reflect.Ptr, reflect.Interface:
+	case reflect.Pointer, reflect.Interface:
 		if v.IsNil() {
 			return nil
 		}
@@ -157,7 +157,7 @@ func refToAny(v reflect.Value) any {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		return int(v.Int())
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return int(v.Uint())
+		return v.Uint()
 	case reflect.Float32, reflect.Float64:
 		return v.Float()
 	default:

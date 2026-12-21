@@ -3,8 +3,10 @@ package pgparse
 import (
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"testing"
+
+	. "github.com/smartystreets/goconvey/convey"
 )
 
 // loadTPCH returns the sanitized TPC-H corpus keyed by file name.
@@ -14,10 +16,10 @@ func loadTPCH(t *testing.T) map[string]string {
 	if err != nil || len(files) == 0 {
 		t.Skipf("no TPC-H corpus: %v", err)
 	}
-	sort.Strings(files)
+	slices.Sort(files)
 	out := make(map[string]string, len(files))
 	for _, f := range files {
-		b, err := os.ReadFile(f)
+		b, err := os.ReadFile(filepath.Clean(f))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -28,16 +30,20 @@ func loadTPCH(t *testing.T) map[string]string {
 
 func TestTPCHCoverage(t *testing.T) {
 	corpus := loadTPCH(t)
-	var ok, fail int
-	for _, name := range sortedKeys(corpus) {
-		if _, err := Parse(corpus[name]); err != nil {
-			fail++
-			t.Logf("FAIL %s: %v", name, err)
-		} else {
-			ok++
-		}
-	}
-	t.Logf("TPC-H coverage: %d/%d parsed", ok, ok+fail)
+	Convey("Given the 22 TPC-H queries", t, func() {
+		Convey("When each query is parsed", func() {
+			var failed []string
+			for _, name := range sortedKeys(corpus) {
+				if _, err := Parse(corpus[name]); err != nil {
+					failed = append(failed, name+": "+err.Error())
+				}
+			}
+			Convey("Then every query parses", func() {
+				So(len(corpus), ShouldEqual, 22)
+				So(failed, ShouldBeEmpty)
+			})
+		})
+	})
 }
 
 func sortedKeys(m map[string]string) []string {
@@ -45,6 +51,6 @@ func sortedKeys(m map[string]string) []string {
 	for k := range m {
 		ks = append(ks, k)
 	}
-	sort.Strings(ks)
+	slices.Sort(ks)
 	return ks
 }

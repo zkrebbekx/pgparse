@@ -63,6 +63,7 @@ type LockClause struct {
 // SetOpKind identifies a set operation between two selects.
 type SetOpKind uint8
 
+// The set operations. SetOpNone marks a select with no set operation.
 const (
 	SetOpNone SetOpKind = iota
 	SetOpUnion
@@ -199,6 +200,7 @@ type FuncTable struct {
 // JoinKind enumerates join flavours.
 type JoinKind uint8
 
+// The join kinds.
 const (
 	JoinInner JoinKind = iota
 	JoinLeft
@@ -267,6 +269,7 @@ type FrameBound struct {
 // FrameBoundKind enumerates frame endpoint kinds.
 type FrameBoundKind uint8
 
+// The frame bound kinds.
 const (
 	FrameUnboundedPreceding FrameBoundKind = iota
 	FramePreceding
@@ -298,6 +301,7 @@ type Literal struct {
 // LiteralKind classifies a Literal.
 type LiteralKind uint8
 
+// The literal kinds.
 const (
 	LitNull LiteralKind = iota
 	LitBool

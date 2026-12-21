@@ -66,7 +66,7 @@ func TestCorpusExercise(t *testing.T) {
 		Convey("When every statement is parsed, classified, deparsed, and re-parsed", func() {
 			var parsed, failed, roundTrips int
 			for _, f := range files {
-				raw, err := os.ReadFile(f)
+				raw, err := os.ReadFile(filepath.Clean(f))
 				if err != nil {
 					continue
 				}

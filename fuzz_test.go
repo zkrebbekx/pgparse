@@ -39,13 +39,13 @@ func FuzzParse(f *testing.F) {
 	}
 	if files, err := filepath.Glob("testdata/tpch/*.sql"); err == nil {
 		for _, file := range files {
-			if b, err := os.ReadFile(file); err == nil {
+			if b, err := os.ReadFile(filepath.Clean(file)); err == nil {
 				f.Add(string(b))
 			}
 		}
 	}
 
-	f.Fuzz(func(t *testing.T, sql string) {
+	f.Fuzz(func(_ *testing.T, sql string) {
 		// Unguarded path: a panic here fails the fuzz test.
 		res, err := parseInternal(sql)
 		if err != nil || res == nil {

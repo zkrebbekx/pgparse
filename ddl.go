@@ -31,27 +31,12 @@ func (p *parser) expectWord(s string) error {
 	return nil
 }
 
-// utilityWords are leading keywords of utility and administrative statements
-// that pgparse recognises (and validates the extent of) but does not model
-// structurally; they are parsed into a RawStmt.
-var utilityWords = map[string]bool{
-	"analyze": true, "analyse": true, "vacuum": true, "explain": true,
-	"set": true, "reset": true, "show": true, "copy": true, "comment": true,
-	"grant": true, "revoke": true, "begin": true, "start": true, "commit": true,
-	"end": true, "rollback": true, "abort": true, "savepoint": true,
-	"release": true, "truncate": true, "cluster": true, "reindex": true,
-	"prepare": true, "execute": true, "deallocate": true, "declare": true,
-	"fetch": true, "move": true, "close": true, "lock": true, "do": true,
-	"call": true, "listen": true, "notify": true, "unlisten": true,
-	"discard": true, "refresh": true, "checkpoint": true, "load": true,
-	"reassign": true, "import": true, "security": true, "merge": true,
-}
-
 func isUtilityStart(t Token) bool {
 	if t.Type != TokenIdent && t.Type != TokenKeyword {
 		return false
 	}
-	return utilityWords[strings.ToLower(t.Val)]
+	_, ok := utilityClass(strings.ToLower(t.Val))
+	return ok
 }
 
 // parseObjectName parses an optionally schema-qualified object name (no alias).
@@ -147,33 +132,44 @@ func (p *parser) parseCreateTable(temp bool) (Stmt, error) {
 		return nil, err
 	}
 	ct := &CreateTableStmt{Table: name, Temporary: temp, IfNotExists: ine}
-	if _, err := p.expectType(TokenLParen, "'(' to begin table definition"); err != nil {
+	_, err = p.expectType(TokenLParen, "'(' to begin table definition")
+	if err != nil {
 		return nil, err
 	}
 	if p.cur().Type != TokenRParen {
-		for {
-			if p.isTableConstraintStart() {
-				tc, err := p.parseTableConstraint()
-				if err != nil {
-					return nil, err
-				}
-				ct.Constraints = append(ct.Constraints, tc)
-			} else {
-				col, err := p.parseColumnDef()
-				if err != nil {
-					return nil, err
-				}
-				ct.Columns = append(ct.Columns, col)
-			}
-			if !p.acceptType(TokenComma) {
-				break
-			}
+		err = p.parseTableElements(ct)
+		if err != nil {
+			return nil, err
 		}
 	}
-	if _, err := p.expectType(TokenRParen, "')' to end table definition"); err != nil {
+	_, err = p.expectType(TokenRParen, "')' to end table definition")
+	if err != nil {
 		return nil, err
 	}
 	return ct, nil
+}
+
+// parseTableElements parses the column definitions and table constraints of
+// ct, separated by commas.
+func (p *parser) parseTableElements(ct *CreateTableStmt) error {
+	for {
+		if p.isTableConstraintStart() {
+			tc, err := p.parseTableConstraint()
+			if err != nil {
+				return err
+			}
+			ct.Constraints = append(ct.Constraints, tc)
+		} else {
+			col, err := p.parseColumnDef()
+			if err != nil {
+				return err
+			}
+			ct.Columns = append(ct.Columns, col)
+		}
+		if !p.acceptType(TokenComma) {
+			return nil
+		}
+	}
 }
 
 func (p *parser) parseColumnDef() (ColumnDef, error) {
@@ -307,38 +303,58 @@ func (p *parser) parseTableConstraint() (TableConstraint, error) {
 		}
 		tc.Kind, tc.Columns = TableConstraintUnique, cols
 	case p.acceptWord("check"):
-		if _, err := p.expectType(TokenLParen, "'(' after CHECK"); err != nil {
-			return tc, err
-		}
-		e, err := p.parseExpr()
+		e, err := p.parseCheck()
 		if err != nil {
-			return tc, err
-		}
-		if _, err := p.expectType(TokenRParen, "')'"); err != nil {
 			return tc, err
 		}
 		tc.Kind, tc.Check = TableConstraintCheck, e
 	case p.acceptWord("foreign"):
-		if err := p.expectWord("key"); err != nil {
+		tc.Kind = TableConstraintForeignKey
+		if err := p.parseForeignKey(&tc); err != nil {
 			return tc, err
 		}
-		cols, err := p.parseNameList()
-		if err != nil {
-			return tc, err
-		}
-		if err := p.expectWord("references"); err != nil {
-			return tc, err
-		}
-		ref, refCols, err := p.parseReferences()
-		if err != nil {
-			return tc, err
-		}
-		tc.Kind, tc.Columns, tc.RefTable, tc.RefColumns =
-			TableConstraintForeignKey, cols, ref, refCols
 	default:
 		return tc, p.errf(p.cur(), "unexpected token in table constraint")
 	}
 	return tc, nil
+}
+
+// parseCheck parses the (expr) of a CHECK constraint.
+func (p *parser) parseCheck() (Expr, error) {
+	if _, err := p.expectType(TokenLParen, "'(' after CHECK"); err != nil {
+		return nil, err
+	}
+	e, err := p.parseExpr()
+	if err != nil {
+		return nil, err
+	}
+	_, err = p.expectType(TokenRParen, "')'")
+	if err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+// parseForeignKey parses the rest of FOREIGN KEY (cols) REFERENCES t [(cols)]
+// into tc.
+func (p *parser) parseForeignKey(tc *TableConstraint) error {
+	if err := p.expectWord("key"); err != nil {
+		return err
+	}
+	cols, err := p.parseNameList()
+	if err != nil {
+		return err
+	}
+	err = p.expectWord("references")
+	if err != nil {
+		return err
+	}
+	ref, refCols, err := p.parseReferences()
+	if err != nil {
+		return err
+	}
+	tc.Columns, tc.RefTable, tc.RefColumns = cols, ref, refCols
+	return nil
 }
 
 func (p *parser) parseCreateView(orReplace, temp bool) (Stmt, error) {
@@ -383,32 +399,21 @@ func (p *parser) parseCreateIndex(unique bool) (Stmt, error) {
 		return nil, err
 	}
 	if p.acceptKw(kwUsing) {
-		m, err := p.parseIdent("index method")
+		idx.Using, err = p.parseIdent("index method")
 		if err != nil {
 			return nil, err
 		}
-		idx.Using = m
 	}
-	if _, err := p.expectType(TokenLParen, "'(' for index columns"); err != nil {
+	_, err = p.expectType(TokenLParen, "'(' for index columns")
+	if err != nil {
 		return nil, err
 	}
-	for {
-		e, err := p.parseExpr()
-		if err != nil {
-			return nil, err
-		}
-		el := IndexElem{Expr: e}
-		if p.acceptKw(kwAsc) {
-			el.Desc = false
-		} else if p.acceptKw(kwDesc) {
-			el.Desc = true
-		}
-		idx.Columns = append(idx.Columns, el)
-		if !p.acceptType(TokenComma) {
-			break
-		}
+	idx.Columns, err = p.parseIndexElems()
+	if err != nil {
+		return nil, err
 	}
-	if _, err := p.expectType(TokenRParen, "')'"); err != nil {
+	_, err = p.expectType(TokenRParen, "')'")
+	if err != nil {
 		return nil, err
 	}
 	if p.acceptKw(kwWhere) {
@@ -418,6 +423,25 @@ func (p *parser) parseCreateIndex(unique bool) (Stmt, error) {
 		}
 	}
 	return idx, nil
+}
+
+// parseIndexElems parses expr [ASC|DESC] [, ...] in CREATE INDEX.
+func (p *parser) parseIndexElems() ([]IndexElem, error) {
+	var elems []IndexElem
+	for {
+		e, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		el := IndexElem{Expr: e}
+		if !p.acceptKw(kwAsc) && p.acceptKw(kwDesc) {
+			el.Desc = true
+		}
+		elems = append(elems, el)
+		if !p.acceptType(TokenComma) {
+			return elems, nil
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -586,27 +610,27 @@ func (p *parser) parseAlterColumn() (AlterAction, error) {
 			}
 			return AlterAction{Kind: AlterColumnSetDefault, Name: name, Default: e}, nil
 		}
-		if p.acceptKw(kwNot) {
-			if !p.acceptKw(kwNull) {
-				return AlterAction{}, p.errf(p.cur(), "expected NULL after NOT")
-			}
-			return AlterAction{Kind: AlterColumnSetNotNull, Name: name}, nil
-		}
-		return AlterAction{}, p.errf(p.cur(), "expected DEFAULT or NOT NULL after SET")
+		return p.alterNotNull(name, AlterColumnSetNotNull, "SET")
 	case p.isKw(kwDrop):
 		p.advance()
 		if p.acceptKw(kwDefault) {
 			return AlterAction{Kind: AlterColumnDropDefault, Name: name}, nil
 		}
-		if p.acceptKw(kwNot) {
-			if !p.acceptKw(kwNull) {
-				return AlterAction{}, p.errf(p.cur(), "expected NULL after NOT")
-			}
-			return AlterAction{Kind: AlterColumnDropNotNull, Name: name}, nil
-		}
-		return AlterAction{}, p.errf(p.cur(), "expected DEFAULT or NOT NULL after DROP")
+		return p.alterNotNull(name, AlterColumnDropNotNull, "DROP")
 	}
 	return AlterAction{}, p.errf(p.cur(), "unsupported ALTER COLUMN action")
+}
+
+// alterNotNull parses the NOT NULL after ALTER COLUMN name SET or DROP (verb),
+// and returns the action of kind.
+func (p *parser) alterNotNull(name string, kind AlterActionKind, verb string) (AlterAction, error) {
+	if !p.acceptKw(kwNot) {
+		return AlterAction{}, p.errf(p.cur(), "expected DEFAULT or NOT NULL after %s", verb)
+	}
+	if !p.acceptKw(kwNull) {
+		return AlterAction{}, p.errf(p.cur(), "expected NULL after NOT")
+	}
+	return AlterAction{Kind: kind, Name: name}, nil
 }
 
 func (p *parser) parseAlterRename() (AlterAction, error) {
@@ -622,7 +646,8 @@ func (p *parser) parseAlterRename() (AlterAction, error) {
 	if err != nil {
 		return AlterAction{}, err
 	}
-	if err := p.expectWord("to"); err != nil {
+	err = p.expectWord("to")
+	if err != nil {
 		return AlterAction{}, err
 	}
 	to, err := p.parseIdent("new column name")

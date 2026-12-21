@@ -36,7 +36,7 @@ const maxNestingDepth = 1000
 // MaxInputBytes. Inputs that exceed it return a *SyntaxError. Raise or lower it
 // at startup for legitimately larger statements; it is read without
 // synchronisation, so set it before concurrent use.
-var MaxNodes = 5_000_000
+var MaxNodes = 5_000_000 //nolint:gochecknoglobals // Public API: a limit the caller sets at startup.
 
 // enter increases the AST depth, returning an error if the nesting limit is
 // exceeded. Callers must pair it with a deferred leave (for recursive descent)
@@ -71,11 +71,11 @@ func (p *parser) countNode() error {
 // newParser constructs a parser over an already-lexed token slice.
 func newParser(src string, toks []Token) *parser { return &parser{src: src, toks: toks} }
 
-func (p *parser) cur() Token  { return p.toks[p.pos] }
-func (p *parser) peek() Token { return p.toks[p.pos] }
+func (p *parser) cur() Token { return p.toks[p.pos] }
 
-func (p *parser) peekAt(n int) Token {
-	i := p.pos + n
+// next returns the token after the current one, or EOF at the end.
+func (p *parser) next() Token {
+	i := p.pos + 1
 	if i >= len(p.toks) {
 		return p.toks[len(p.toks)-1] // EOF
 	}
@@ -122,7 +122,7 @@ func (p *parser) expectType(tt TokenType, what string) (Token, error) {
 	return t, nil
 }
 
-func (p *parser) errf(t Token, format string, args ...interface{}) error {
+func (p *parser) errf(t Token, format string, args ...any) error {
 	return newSyntaxError(p.src, t.Pos, sprintf(format, args...)+" near "+describe(t))
 }
 
@@ -226,46 +226,11 @@ func (p *parser) parseWith() ([]*CTE, error) {
 	recursive := p.acceptKw(kwRecursive)
 	var ctes []*CTE
 	for {
-		name, err := p.parseIdent("CTE name")
+		cte, err := p.parseCTE()
 		if err != nil {
 			return nil, err
 		}
-		cte := &CTE{Name: name, Recursive: recursive}
-		if p.cur().Type == TokenLParen && p.isColumnListAhead() {
-			cte.Columns, err = p.parseNameList()
-			if err != nil {
-				return nil, err
-			}
-		}
-		if !p.acceptKw(kwAs) {
-			return nil, p.errf(p.cur(), "expected AS in WITH")
-		}
-		// Optional [NOT] MATERIALIZED hint.
-		if !p.acceptWord("materialized") && p.acceptKw(kwNot) {
-			if err := p.expectWord("materialized"); err != nil {
-				return nil, err
-			}
-		}
-		if _, err := p.expectType(TokenLParen, "'(' before CTE body"); err != nil {
-			return nil, err
-		}
-		body, err := p.parseStatement()
-		if err != nil {
-			return nil, err
-		}
-		cte.Stmt = body
-		if _, err := p.expectType(TokenRParen, "')' after CTE body"); err != nil {
-			return nil, err
-		}
-		// Optional SEARCH / CYCLE clauses on a recursive CTE — recognised and
-		// preserved verbatim (not modelled), so deparse stays faithful.
-		auxStart := p.cur().Pos
-		if err := p.parseSearchCycle(); err != nil {
-			return nil, err
-		}
-		if end := p.cur().Pos; end > auxStart {
-			cte.Aux = strings.TrimSpace(p.src[auxStart:end])
-		}
+		cte.Recursive = recursive
 		ctes = append(ctes, cte)
 		if !p.acceptType(TokenComma) {
 			break
@@ -274,64 +239,136 @@ func (p *parser) parseWith() ([]*CTE, error) {
 	return ctes, nil
 }
 
+// parseCTE parses one common table expression: name [(cols)] AS
+// [[NOT] MATERIALIZED] (stmt) [SEARCH ...] [CYCLE ...].
+func (p *parser) parseCTE() (*CTE, error) {
+	name, err := p.parseIdent("CTE name")
+	if err != nil {
+		return nil, err
+	}
+	cte := &CTE{Name: name}
+	if p.cur().Type == TokenLParen && p.isColumnListAhead() {
+		cte.Columns, err = p.parseNameList()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !p.acceptKw(kwAs) {
+		return nil, p.errf(p.cur(), "expected AS in WITH")
+	}
+	// Optional [NOT] MATERIALIZED hint.
+	if !p.acceptWord("materialized") && p.acceptKw(kwNot) {
+		err = p.expectWord("materialized")
+		if err != nil {
+			return nil, err
+		}
+	}
+	_, err = p.expectType(TokenLParen, "'(' before CTE body")
+	if err != nil {
+		return nil, err
+	}
+	cte.Stmt, err = p.parseStatement()
+	if err != nil {
+		return nil, err
+	}
+	_, err = p.expectType(TokenRParen, "')' after CTE body")
+	if err != nil {
+		return nil, err
+	}
+	// Optional SEARCH / CYCLE clauses on a recursive CTE — recognised and
+	// preserved verbatim (not modelled), so deparse stays faithful.
+	auxStart := p.cur().Pos
+	err = p.parseSearchCycle()
+	if err != nil {
+		return nil, err
+	}
+	if end := p.cur().Pos; end > auxStart {
+		cte.Aux = strings.TrimSpace(p.src[auxStart:end])
+	}
+	return cte, nil
+}
+
 // parseSearchCycle consumes the optional SEARCH and CYCLE clauses of a recursive
 // CTE. They are recognised but not modelled.
 func (p *parser) parseSearchCycle() error {
-	identList := func() error {
-		for {
-			if _, err := p.parseIdent("column name"); err != nil {
-				return err
-			}
-			if !p.acceptType(TokenComma) {
-				return nil
-			}
-		}
-	}
 	if p.acceptWord("search") {
-		if !p.acceptWord("depth") {
-			p.acceptWord("breadth")
-		}
-		if err := p.expectWord("first"); err != nil {
-			return err
-		}
-		if err := p.expectWord("by"); err != nil {
-			return err
-		}
-		if err := identList(); err != nil {
-			return err
-		}
-		if !p.acceptKw(kwSet) {
-			return p.errf(p.cur(), "expected SET in SEARCH clause")
-		}
-		if _, err := p.parseIdent("sequence column"); err != nil {
+		if err := p.parseSearchClause(); err != nil {
 			return err
 		}
 	}
 	if p.acceptWord("cycle") {
-		if err := identList(); err != nil {
+		return p.parseCycleClause()
+	}
+	return nil
+}
+
+// parseIdentList consumes ident [, ident]*.
+func (p *parser) parseIdentList() error {
+	for {
+		if _, err := p.parseIdent("column name"); err != nil {
 			return err
 		}
-		if !p.acceptKw(kwSet) {
-			return p.errf(p.cur(), "expected SET in CYCLE clause")
+		if !p.acceptType(TokenComma) {
+			return nil
 		}
-		if _, err := p.parseIdent("cycle mark column"); err != nil {
+	}
+}
+
+// parseCycleMarkValues consumes the rest of TO value [DEFAULT value].
+func (p *parser) parseCycleMarkValues() error {
+	if _, err := p.parseExpr(); err != nil {
+		return err
+	}
+	if p.acceptKw(kwDefault) {
+		_, err := p.parseExpr()
+		return err
+	}
+	return nil
+}
+
+// parseSearchClause consumes the rest of
+// SEARCH {DEPTH|BREADTH} FIRST BY col [, col]* SET seq_col.
+func (p *parser) parseSearchClause() error {
+	if !p.acceptWord("depth") {
+		p.acceptWord("breadth")
+	}
+	if err := p.expectWord("first"); err != nil {
+		return err
+	}
+	if err := p.expectWord("by"); err != nil {
+		return err
+	}
+	if err := p.parseIdentList(); err != nil {
+		return err
+	}
+	if !p.acceptKw(kwSet) {
+		return p.errf(p.cur(), "expected SET in SEARCH clause")
+	}
+	_, err := p.parseIdent("sequence column")
+	return err
+}
+
+// parseCycleClause consumes the rest of CYCLE col [, col]* SET mark_col
+// [TO value DEFAULT value] [USING path_col].
+func (p *parser) parseCycleClause() error {
+	if err := p.parseIdentList(); err != nil {
+		return err
+	}
+	if !p.acceptKw(kwSet) {
+		return p.errf(p.cur(), "expected SET in CYCLE clause")
+	}
+	if _, err := p.parseIdent("cycle mark column"); err != nil {
+		return err
+	}
+	// Optional TO value DEFAULT value.
+	if p.acceptWord("to") {
+		if err := p.parseCycleMarkValues(); err != nil {
 			return err
 		}
-		// Optional TO value DEFAULT value.
-		if p.acceptWord("to") {
-			if _, err := p.parseExpr(); err != nil {
-				return err
-			}
-			if p.acceptKw(kwDefault) {
-				if _, err := p.parseExpr(); err != nil {
-					return err
-				}
-			}
-		}
-		if p.acceptWord("using") {
-			if _, err := p.parseIdent("path column"); err != nil {
-				return err
-			}
+	}
+	if p.acceptWord("using") {
+		if _, err := p.parseIdent("path column"); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -343,7 +380,7 @@ func (p *parser) isColumnListAhead() bool {
 	if p.cur().Type != TokenLParen {
 		return false
 	}
-	return p.peekAt(1).Type == TokenIdent
+	return p.next().Type == TokenIdent
 }
 
 // ---------------------------------------------------------------------------
@@ -489,31 +526,14 @@ func (p *parser) parseSelectBody() (*SelectStmt, error) {
 		return nil, p.errf(p.cur(), "expected SELECT")
 	}
 	s := &SelectStmt{}
-	if p.acceptKw(kwDistinct) {
-		s.Distinct = true
-		if p.acceptKw(kwOn) {
-			if _, err := p.expectType(TokenLParen, "'(' after DISTINCT ON"); err != nil {
-				return nil, err
-			}
-			on, err := p.parseExprList()
-			if err != nil {
-				return nil, err
-			}
-			s.DistinctOn = on
-			if _, err := p.expectType(TokenRParen, "')'"); err != nil {
-				return nil, err
-			}
-		}
-	} else {
-		p.acceptKw(kwAll)
-	}
-
-	cols, err := p.parseSelectList()
+	err := p.parseDistinct(s)
 	if err != nil {
 		return nil, err
 	}
-	s.Columns = cols
-
+	s.Columns, err = p.parseSelectList()
+	if err != nil {
+		return nil, err
+	}
 	// SELECT ... INTO [TEMP|UNLOGGED] [TABLE] name.
 	if p.acceptKw(kwInto) {
 		p.acceptWord("temporary")
@@ -525,118 +545,133 @@ func (p *parser) parseSelectBody() (*SelectStmt, error) {
 			return nil, err
 		}
 	}
-
 	if p.acceptKw(kwFrom) {
-		from, err := p.parseFromList()
-		if err != nil {
-			return nil, err
-		}
-		s.From = from
-	}
-	if p.acceptKw(kwWhere) {
-		s.Where, err = p.parseExpr()
+		s.From, err = p.parseFromList()
 		if err != nil {
 			return nil, err
 		}
 	}
-	if p.isKw(kwGroup) {
-		p.advance()
-		if !p.acceptKw(kwBy) {
-			return nil, p.errf(p.cur(), "expected BY after GROUP")
-		}
-		s.GroupBy, err = p.parseGroupList()
-		if err != nil {
-			return nil, err
-		}
-	}
-	if p.acceptKw(kwHaving) {
-		s.Having, err = p.parseExpr()
-		if err != nil {
-			return nil, err
-		}
+	err = p.parseWhereGroupHaving(s)
+	if err != nil {
+		return nil, err
 	}
 	// WINDOW name AS (spec) [, ...].
 	if p.isWord("window") {
 		p.advance()
-		for {
-			name, err := p.parseIdent("window name")
-			if err != nil {
-				return nil, err
-			}
-			if !p.acceptKw(kwAs) {
-				return nil, p.errf(p.cur(), "expected AS in WINDOW clause")
-			}
-			wd, err := p.parseWindowSpec()
-			if err != nil {
-				return nil, err
-			}
-			wd.Name = name
-			s.Window = append(s.Window, wd)
-			if !p.acceptType(TokenComma) {
-				break
-			}
+		s.Window, err = p.parseWindowClause()
+		if err != nil {
+			return nil, err
 		}
 	}
 	return s, nil
 }
 
+// parseDistinct parses the optional DISTINCT [ON (exprs)] or ALL after SELECT.
+func (p *parser) parseDistinct(s *SelectStmt) error {
+	if !p.acceptKw(kwDistinct) {
+		p.acceptKw(kwAll)
+		return nil
+	}
+	s.Distinct = true
+	if !p.acceptKw(kwOn) {
+		return nil
+	}
+	if _, err := p.expectType(TokenLParen, "'(' after DISTINCT ON"); err != nil {
+		return err
+	}
+	on, err := p.parseExprList()
+	if err != nil {
+		return err
+	}
+	s.DistinctOn = on
+	_, err = p.expectType(TokenRParen, "')'")
+	return err
+}
+
+// parseWhereGroupHaving parses the optional WHERE, GROUP BY and HAVING clauses.
+func (p *parser) parseWhereGroupHaving(s *SelectStmt) error {
+	var err error
+	if p.acceptKw(kwWhere) {
+		s.Where, err = p.parseExpr()
+		if err != nil {
+			return err
+		}
+	}
+	if p.isKw(kwGroup) {
+		p.advance()
+		if !p.acceptKw(kwBy) {
+			return p.errf(p.cur(), "expected BY after GROUP")
+		}
+		s.GroupBy, err = p.parseGroupList()
+		if err != nil {
+			return err
+		}
+	}
+	if p.acceptKw(kwHaving) {
+		s.Having, err = p.parseExpr()
+	}
+	return err
+}
+
+// parseWindowClause parses the definitions after WINDOW:
+// name AS (spec) [, ...].
+func (p *parser) parseWindowClause() ([]*WindowDef, error) {
+	var defs []*WindowDef
+	for {
+		name, err := p.parseIdent("window name")
+		if err != nil {
+			return nil, err
+		}
+		if !p.acceptKw(kwAs) {
+			return nil, p.errf(p.cur(), "expected AS in WINDOW clause")
+		}
+		wd, err := p.parseWindowSpec()
+		if err != nil {
+			return nil, err
+		}
+		wd.Name = name
+		defs = append(defs, wd)
+		if !p.acceptType(TokenComma) {
+			return defs, nil
+		}
+	}
+}
+
 // parseTail parses the trailing ORDER BY / LIMIT / OFFSET shared by selects.
 func (p *parser) parseTail(s *SelectStmt) error {
+	var err error
 	if p.isKw(kwOrder) {
 		p.advance()
 		if !p.acceptKw(kwBy) {
 			return p.errf(p.cur(), "expected BY after ORDER")
 		}
-		ord, err := p.parseOrderList()
+		s.OrderBy, err = p.parseOrderList()
 		if err != nil {
 			return err
 		}
-		s.OrderBy = ord
 	}
-	if p.acceptKw(kwLimit) {
-		if p.acceptKw(kwAll) {
-			// LIMIT ALL == no limit
-		} else {
-			e, err := p.parseExpr()
-			if err != nil {
-				return err
-			}
-			s.Limit = e
+	// LIMIT ALL is no limit.
+	if p.acceptKw(kwLimit) && !p.acceptKw(kwAll) {
+		s.Limit, err = p.parseExpr()
+		if err != nil {
+			return err
 		}
 	}
 	if p.acceptKw(kwOffset) {
-		e, err := p.parseExpr()
+		s.Offset, err = p.parseExpr()
 		if err != nil {
 			return err
 		}
-		s.Offset = e
 		// Optional ROW / ROWS noise word.
 		if !p.acceptWord("rows") {
 			p.acceptWord("row")
 		}
 	}
-	// FETCH FIRST|NEXT [count] ROW|ROWS ONLY|WITH TIES.
-	if identIs(p.cur(), "fetch") {
+	if identIs(p.cur(), wordFetch) {
 		p.advance()
-		if !p.acceptWord("first") {
-			p.acceptWord("next")
-		}
-		if !p.acceptWord("row") && !p.acceptWord("rows") {
-			e, err := p.parseExpr()
-			if err != nil {
-				return err
-			}
-			s.Limit = e
-			if !p.acceptWord("rows") {
-				p.acceptWord("row")
-			}
-		}
-		if !p.acceptWord("only") {
-			if p.acceptKw(kwWith) {
-				if err := p.expectWord("ties"); err != nil {
-					return err
-				}
-			}
+		err = p.parseFetch(s)
+		if err != nil {
+			return err
 		}
 	}
 	// Row-level locking: FOR UPDATE|SHARE|... [OF t,...] [NOWAIT|SKIP LOCKED].
@@ -646,6 +681,27 @@ func (p *parser) parseTail(s *SelectStmt) error {
 			return err
 		}
 		s.Locking = append(s.Locking, lc)
+	}
+	return nil
+}
+
+// parseFetch parses the rest of FETCH FIRST|NEXT [count] ROW|ROWS ONLY|WITH TIES.
+func (p *parser) parseFetch(s *SelectStmt) error {
+	if !p.acceptWord("first") {
+		p.acceptWord("next")
+	}
+	if !p.acceptWord("row") && !p.acceptWord("rows") {
+		e, err := p.parseExpr()
+		if err != nil {
+			return err
+		}
+		s.Limit = e
+		if !p.acceptWord("rows") {
+			p.acceptWord("row")
+		}
+	}
+	if !p.acceptWord("only") && p.acceptKw(kwWith) {
+		return p.expectWord("ties")
 	}
 	return nil
 }
@@ -714,7 +770,7 @@ func (p *parser) parseGroupList() ([]Expr, error) {
 
 func (p *parser) parseGroupElem() (Expr, error) {
 	// Empty grouping set: ().
-	if p.cur().Type == TokenLParen && p.peekAt(1).Type == TokenRParen {
+	if p.cur().Type == TokenLParen && p.next().Type == TokenRParen {
 		p.advance()
 		p.advance()
 		return &RowExpr{}, nil
@@ -725,7 +781,7 @@ func (p *parser) parseGroupElem() (Expr, error) {
 		kind = "ROLLUP"
 	case identIs(p.cur(), "cube"):
 		kind = "CUBE"
-	case identIs(p.cur(), "grouping") && identIs(p.peekAt(1), "sets"):
+	case identIs(p.cur(), "grouping") && identIs(p.next(), "sets"):
 		kind = "GROUPING SETS"
 	}
 	if kind == "" {
@@ -759,22 +815,9 @@ func (p *parser) parseSelectList() ([]SelectItem, error) {
 	}
 	var items []SelectItem
 	for {
-		var it SelectItem
-		if p.cur().Type == TokenStar {
-			p.advance()
-			it.Star = true
-		} else {
-			e, err := p.parseExpr()
-			if err != nil {
-				return nil, err
-			}
-			// table.* lands here as a ColumnRef ending in "*"
-			it.Expr = e
-			if alias, ok, err := p.parseOptionalAlias(); err != nil {
-				return nil, err
-			} else if ok {
-				it.Alias = alias
-			}
+		it, err := p.parseSelectItem()
+		if err != nil {
+			return nil, err
 		}
 		items = append(items, it)
 		if !p.acceptType(TokenComma) {
@@ -784,8 +827,30 @@ func (p *parser) parseSelectList() ([]SelectItem, error) {
 	return items, nil
 }
 
+// parseSelectItem parses one target: * or expr [[AS] alias]. table.* lands in
+// the expression as a ColumnRef ending in "*".
+func (p *parser) parseSelectItem() (SelectItem, error) {
+	if p.cur().Type == TokenStar {
+		p.advance()
+		return SelectItem{Star: true}, nil
+	}
+	e, err := p.parseExpr()
+	if err != nil {
+		return SelectItem{}, err
+	}
+	it := SelectItem{Expr: e}
+	alias, ok, err := p.parseOptionalAlias()
+	if err != nil {
+		return SelectItem{}, err
+	}
+	if ok {
+		it.Alias = alias
+	}
+	return it, nil
+}
+
 // parseOptionalAlias parses an optional output alias: [AS] name.
-func (p *parser) parseOptionalAlias() (string, bool, error) {
+func (p *parser) parseOptionalAlias() (alias string, ok bool, err error) {
 	if p.acceptKw(kwAs) {
 		// After explicit AS the next token is the alias; PostgreSQL allows
 		// non-reserved keywords (e.g. AS desc) as column labels.
@@ -849,11 +914,10 @@ func (p *parser) parseTableExpr() (TableExpr, error) {
 		if err := p.enter(); err != nil {
 			return nil, err
 		}
-		right, on, using, err := p.parseJoinRHS(jk, natural)
-		if err != nil {
+		je := &JoinExpr{Kind: jk, Natural: natural, Left: left}
+		if err := p.parseJoinRHS(je); err != nil {
 			return nil, err
 		}
-		je := &JoinExpr{Kind: jk, Natural: natural, Left: left, Right: right, On: on, Using: using}
 		// Optional join alias: ... USING (c) AS x.
 		if p.acceptKw(kwAs) {
 			al, err := p.parseIdent("join alias")
@@ -899,29 +963,26 @@ func (p *parser) peekJoinKind() (JoinKind, bool) {
 	return 0, false
 }
 
-func (p *parser) parseJoinRHS(jk JoinKind, natural bool) (TableExpr, Expr, []string, error) {
-	right, err := p.parseTablePrimary()
+// parseJoinRHS parses the right side of the join je and its ON or USING
+// condition. A CROSS or NATURAL join has no condition.
+func (p *parser) parseJoinRHS(je *JoinExpr) error {
+	var err error
+	je.Right, err = p.parseTablePrimary()
 	if err != nil {
-		return nil, nil, nil, err
+		return err
 	}
-	if jk == JoinCross || natural {
-		return right, nil, nil, nil
+	if je.Kind == JoinCross || je.Natural {
+		return nil
 	}
 	if p.acceptKw(kwOn) {
-		on, err := p.parseExpr()
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		return right, on, nil, nil
+		je.On, err = p.parseExpr()
+		return err
 	}
 	if p.acceptKw(kwUsing) {
-		cols, err := p.parseNameList()
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		return right, nil, cols, nil
+		je.Using, err = p.parseNameList()
+		return err
 	}
-	return nil, nil, nil, p.errf(p.cur(), "expected ON or USING in join")
+	return p.errf(p.cur(), "expected ON or USING in join")
 }
 
 // parseTablePrimary parses a single relation, subquery, or parenthesised join.
@@ -934,99 +995,123 @@ func (p *parser) parseTablePrimary() (TableExpr, error) {
 	}
 	if p.cur().Type == TokenLParen {
 		// Could be a subquery or a parenthesised join.
-		if k := p.peekAt(1); k.Type == TokenKeyword && (k.kw == kwSelect || k.kw == kwWith || k.kw == kwValues) {
-			p.advance()
-			sub, err := p.parseSelect()
-			if err != nil {
-				return nil, err
-			}
-			if _, err := p.expectType(TokenRParen, "')'"); err != nil {
-				return nil, err
-			}
-			st := &SubqueryTable{Select: sub, Lateral: lateral}
-			p.acceptKw(kwAs)
-			if p.cur().Type == TokenIdent {
-				st.Alias = identText(p.advance())
-				if p.isColumnListAhead() {
-					st.Columns, err = p.parseNameList()
-					if err != nil {
-						return nil, err
-					}
-				}
-			}
-			return st, nil
+		if k := p.next(); k.Type == TokenKeyword && (k.kw == kwSelect || k.kw == kwWith || k.kw == kwValues) {
+			return p.parseSubqueryTable(lateral)
 		}
-		p.advance()
-		inner, err := p.parseTableExpr()
-		if err != nil {
-			return nil, err
-		}
-		if _, err := p.expectType(TokenRParen, "')'"); err != nil {
-			return nil, err
-		}
-		// Optional alias on a parenthesised join: (a JOIN b ...) AS x.
-		if je, ok := inner.(*JoinExpr); ok {
-			if alias, ok, err := p.parseTableAlias(); err != nil {
-				return nil, err
-			} else if ok {
-				je.Alias = alias
-			}
-		}
-		return inner, nil
+		return p.parseParenJoin()
 	}
 
-	parts := []string{}
+	// The name parts stay local, so their backing array can live on the stack.
 	name, err := p.parseIdent("table name")
 	if err != nil {
 		return nil, err
 	}
-	parts = append(parts, name)
+	parts := []string{name}
 	for p.acceptType(TokenDot) {
-		n, err := p.parseIdent("table name")
+		name, err = p.parseIdent("table name")
 		if err != nil {
 			return nil, err
 		}
-		parts = append(parts, n)
+		parts = append(parts, name)
 	}
-
 	// Set-returning function as a FROM item: func(args) [WITH ORDINALITY] [alias].
 	if p.cur().Type == TokenLParen {
-		fn, err := p.parseCallTail(parts)
+		return p.parseFuncTable(parts, lateral)
+	}
+	return p.parseRelation(parts)
+}
+
+// parseSubqueryTable parses (select) [AS] [alias [(cols)]].
+func (p *parser) parseSubqueryTable(lateral bool) (*SubqueryTable, error) {
+	p.advance() // (
+	sub, err := p.parseSelect()
+	if err != nil {
+		return nil, err
+	}
+	_, err = p.expectType(TokenRParen, "')'")
+	if err != nil {
+		return nil, err
+	}
+	st := &SubqueryTable{Select: sub, Lateral: lateral}
+	p.acceptKw(kwAs)
+	if p.cur().Type != TokenIdent {
+		return st, nil
+	}
+	st.Alias = identText(p.advance())
+	if p.isColumnListAhead() {
+		st.Columns, err = p.parseNameList()
 		if err != nil {
 			return nil, err
 		}
-		ft := &FuncTable{Func: fn, Lateral: lateral}
-		if p.isWord("with") && identIs(p.peekAt(1), "ordinality") {
-			p.advance()
-			p.advance()
-			ft.Ordinality = true
+	}
+	return st, nil
+}
+
+// parseParenJoin parses a parenthesised table expression, (a JOIN b ...)
+// [AS x].
+func (p *parser) parseParenJoin() (TableExpr, error) {
+	p.advance() // (
+	inner, err := p.parseTableExpr()
+	if err != nil {
+		return nil, err
+	}
+	_, err = p.expectType(TokenRParen, "')'")
+	if err != nil {
+		return nil, err
+	}
+	je, isJoin := inner.(*JoinExpr)
+	if !isJoin {
+		return inner, nil
+	}
+	alias, ok, err := p.parseTableAlias()
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		je.Alias = alias
+	}
+	return inner, nil
+}
+
+// parseFuncTable parses a set-returning function call as a FROM item, after
+// its dotted name parts: (args) [WITH ORDINALITY] [alias and column list].
+func (p *parser) parseFuncTable(parts []string, lateral bool) (*FuncTable, error) {
+	fn, err := p.parseCallTail(parts)
+	if err != nil {
+		return nil, err
+	}
+	ft := &FuncTable{Func: fn, Lateral: lateral}
+	if p.isWord("with") && identIs(p.next(), "ordinality") {
+		p.advance()
+		p.advance()
+		ft.Ordinality = true
+	}
+	// Alias and/or a column-definition list: AS x, AS x(c type), AS (c type).
+	switch {
+	case p.acceptKw(kwAs):
+		if p.cur().Type != TokenLParen {
+			ft.Alias, err = p.parseIdent("function alias")
+			if err != nil {
+				return nil, err
+			}
 		}
-		// Alias and/or a column-definition list: AS x, AS x(c type), AS (c type).
-		if p.acceptKw(kwAs) {
-			if p.cur().Type != TokenLParen {
-				ft.Alias, err = p.parseIdent("function alias")
-				if err != nil {
-					return nil, err
-				}
-			}
-			if p.cur().Type == TokenLParen {
-				ft.Columns, ft.ColumnsText, err = p.parseFuncColumnDefs()
-				if err != nil {
-					return nil, err
-				}
-			}
-		} else if p.cur().Type == TokenIdent && !nonAliasWord(p.cur()) {
-			ft.Alias = identText(p.advance())
-			if p.cur().Type == TokenLParen {
-				ft.Columns, ft.ColumnsText, err = p.parseFuncColumnDefs()
-				if err != nil {
-					return nil, err
-				}
-			}
-		}
+	case p.cur().Type == TokenIdent && !nonAliasWord(p.cur()):
+		ft.Alias = identText(p.advance())
+	default:
 		return ft, nil
 	}
+	if p.cur().Type == TokenLParen {
+		ft.Columns, ft.ColumnsText, err = p.parseFuncColumnDefs()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return ft, nil
+}
 
+// parseRelation parses the alias and column aliases of a relation whose
+// dotted name parts are already read.
+func (p *parser) parseRelation(parts []string) (*TableName, error) {
 	tn := &TableName{}
 	switch len(parts) {
 	case 1:
@@ -1034,36 +1119,44 @@ func (p *parser) parseTablePrimary() (TableExpr, error) {
 	default:
 		tn.Schema, tn.Name = parts[len(parts)-2], parts[len(parts)-1]
 	}
-	if alias, ok, err := p.parseTableAlias(); err != nil {
+	alias, ok, err := p.parseTableAlias()
+	if err != nil {
 		return nil, err
-	} else if ok {
-		tn.Alias = alias
-		if p.isColumnListAhead() {
-			tn.ColumnAliases, err = p.parseNameList()
-			if err != nil {
-				return nil, err
-			}
+	}
+	if !ok {
+		return tn, nil
+	}
+	tn.Alias = alias
+	if p.isColumnListAhead() {
+		tn.ColumnAliases, err = p.parseNameList()
+		if err != nil {
+			return nil, err
 		}
 	}
 	return tn, nil
 }
 
-// nonAliasWords are non-reserved identifiers that introduce a following clause
-// and therefore must not be swallowed as a table alias.
-var nonAliasWords = map[string]bool{
-	"for": true, "natural": true, "fetch": true, "tablesample": true,
-	"window": true,
-}
+// wordFetch starts the FETCH FIRST clause, and a FETCH statement.
+const wordFetch = "fetch"
 
+// nonAliasWord reports whether t is a non-reserved identifier that introduces
+// a following clause, and therefore must not be swallowed as a table alias.
 func nonAliasWord(t Token) bool {
-	return t.Type == TokenIdent && nonAliasWords[strings.ToLower(t.Val)]
+	if t.Type != TokenIdent {
+		return false
+	}
+	switch strings.ToLower(t.Val) {
+	case "for", "natural", wordFetch, "tablesample", "window":
+		return true
+	}
+	return false
 }
 
 // parseTableAlias parses [AS] alias for a table, refusing clause keywords.
-func (p *parser) parseTableAlias() (string, bool, error) {
+func (p *parser) parseTableAlias() (alias string, ok bool, err error) {
 	if p.acceptKw(kwAs) {
-		name, err := p.parseIdent("table alias")
-		return name, err == nil, err
+		alias, err = p.parseIdent("table alias")
+		return alias, err == nil, err
 	}
 	if p.cur().Type == TokenIdent && !nonAliasWord(p.cur()) {
 		return identText(p.advance()), true, nil
@@ -1083,13 +1176,14 @@ func (p *parser) parseOrderList() ([]OrderItem, error) {
 			return nil, err
 		}
 		it := OrderItem{Expr: e}
-		if p.acceptKw(kwAsc) {
+		switch {
+		case p.acceptKw(kwAsc):
 			it.Desc = false
-		} else if p.acceptKw(kwDesc) {
+		case p.acceptKw(kwDesc):
 			it.Desc = true
-		} else if p.acceptKw(kwUsing) {
+		case p.acceptKw(kwUsing):
 			op := p.cur()
-			if op.Type != TokenOp && compOps[op.Type] == "" {
+			if _, isComp := compOp(op.Type); op.Type != TokenOp && !isComp {
 				return nil, p.errf(op, "expected an operator after USING")
 			}
 			it.UsingOp = p.advance().Val
@@ -1135,21 +1229,23 @@ func (p *parser) parseNameList() ([]string, error) {
 // names "(a, b)" or a column-definition list "(a int, b text)". It returns the
 // column names and the verbatim "(...)" text (so a definition list keeps its
 // types when deparsed).
-func (p *parser) parseFuncColumnDefs() ([]string, string, error) {
+func (p *parser) parseFuncColumnDefs() (names []string, text string, err error) {
 	start := p.cur().Pos
-	if _, err := p.expectType(TokenLParen, "'('"); err != nil {
+	_, err = p.expectType(TokenLParen, "'('")
+	if err != nil {
 		return nil, "", err
 	}
-	var names []string
 	for {
-		n, err := p.parseIdent("column name")
+		var n string
+		n, err = p.parseIdent("column name")
 		if err != nil {
 			return nil, "", err
 		}
 		names = append(names, n)
 		// optional type name
 		if p.cur().Type != TokenComma && p.cur().Type != TokenRParen {
-			if _, err := p.parseTypeName(); err != nil {
+			_, err = p.parseTypeName()
+			if err != nil {
 				return nil, "", err
 			}
 		}
@@ -1161,8 +1257,7 @@ func (p *parser) parseFuncColumnDefs() ([]string, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	raw := p.src[start : rparen.Pos+1]
-	return names, raw, nil
+	return names, p.src[start : rparen.Pos+1], nil
 }
 
 func (p *parser) parseExprList() ([]Expr, error) {
@@ -1228,7 +1323,7 @@ func foldIdent(v string) string {
 	return string(b)
 }
 
-func sprintf(format string, args ...interface{}) string {
+func sprintf(format string, args ...any) string {
 	if len(args) == 0 {
 		return format
 	}

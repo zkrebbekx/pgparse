@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-12-22
+
+### Changed
+- **pgparse requires Go 1.26 or later.** CI tests on Go 1.26 and 1.27.
+- **Parsing is 6–10% faster, and tokenizing is 18% faster.** The keyword,
+  type-word and utility-word lookups are `switch` functions instead of maps.
+  Allocations do not change.
+
+### Fixed
+- **`Deparse` of a `*WindowDef` returned an empty string.** It now returns the
+  window specification, for example `(PARTITION BY a ORDER BY b)`. `Walk`
+  visits `*WindowDef` nodes, so a caller that deparses each node got `""`.
+
+### Internal
+- Strict golangci-lint v2.16.0, ast-grep rules, and a hygiene job (tidy, fmt,
+  vet, fix) run in CI. See [CONTRIBUTING.md](CONTRIBUTING.md#lint-and-checks).
+- The large parser and deparser functions are split into smaller ones. The
+  parse tree, `Deparse`, `Classify`, `Walk` and `Tokenize` give byte-identical
+  output on all 8,462 statements of the regression corpus.
+
 ## [1.3.1] — 2026-12-21
 
 ### Fixed

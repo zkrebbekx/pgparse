@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,14 +26,14 @@ func TestRegressCompleteness(t *testing.T) {
 	if err != nil || len(files) == 0 {
 		t.Skipf("no regression corpus: %v", err)
 	}
-	sort.Strings(files)
+	slices.Sort(files)
 
 	type tally struct{ total, pp, gx int }
 	per := map[string]*tally{}
 	overall := &tally{}
 
 	for _, file := range files {
-		raw, err := os.ReadFile(file)
+		raw, err := os.ReadFile(filepath.Clean(file))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,7 +78,7 @@ func TestRegressCompleteness(t *testing.T) {
 	for n := range per {
 		names = append(names, n)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, n := range names {
 		ty := per[n]
 		t.Logf("%-20s | %6d | %4d (%5.1f%%) | %4d (%5.1f%%)",
@@ -104,7 +104,7 @@ func loadRegressShared(tb testing.TB) []string {
 	}
 	var shared []string
 	for _, file := range files {
-		raw, err := os.ReadFile(file)
+		raw, err := os.ReadFile(filepath.Clean(file))
 		if err != nil {
 			tb.Fatal(err)
 		}
@@ -170,22 +170,16 @@ func TestRegressSpeed(t *testing.T) {
 	qs := loadRegressShared(t)
 	t.Logf("%d regression statements parsed by both engines", len(qs))
 
-	ppRes := testing.Benchmark(func(b *testing.B) {
-		b.ReportAllocs()
-		for i := 0; i < b.N; i++ {
-			for _, q := range qs {
-				_, _ = pgparse.Parse(q)
-			}
+	ppRes := testing.Benchmark(benchLoop(func() {
+		for _, q := range qs {
+			_, _ = pgparse.Parse(q)
 		}
-	})
-	pgRes := testing.Benchmark(func(b *testing.B) {
-		b.ReportAllocs()
-		for i := 0; i < b.N; i++ {
-			for _, q := range qs {
-				_, _ = pgquery.Parse(q)
-			}
+	}))
+	pgRes := testing.Benchmark(benchLoop(func() {
+		for _, q := range qs {
+			_, _ = pgquery.Parse(q)
 		}
-	})
+	}))
 
 	n := int64(len(qs))
 	t.Logf("pgparse     : %8.0f ns/stmt  %6d B/stmt  %4d allocs/stmt",
