@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.5.0] — 2026-12-23
+
 ### Changed
 - **`Parse` takes 33–46% less time and makes 39–67% fewer allocations.** One
   precedence-climbing loop replaces a chain of one function for each operator
@@ -230,7 +232,8 @@ First stable release. The public API is now covered by Semantic Versioning.
   subqueries, set operations, window functions, the scalar expression grammar,
   and an idiomatic typed AST. No cgo, no WebAssembly runtime.
 
-[Unreleased]: https://github.com/zkrebbekx/pgparse/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/zkrebbekx/pgparse/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/zkrebbekx/pgparse/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/zkrebbekx/pgparse/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/zkrebbekx/pgparse/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/zkrebbekx/pgparse/compare/v1.2.0...v1.3.0
