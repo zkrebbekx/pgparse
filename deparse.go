@@ -720,6 +720,9 @@ func (d *deparser) expr(e Expr) { //nolint:funlen // See above.
 		d.ws(x.Collation)
 	case *FieldExpr:
 		d.expr(x.Expr)
+		if _, ok := x.Expr.(*Literal); ok {
+			d.char(' ') // 0 .a, because 0.a is the number 0. and the alias a.
+		}
 		d.char('.')
 		d.ident(x.Field)
 	}

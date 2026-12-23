@@ -355,3 +355,16 @@ func TestDeparseBody(t *testing.T) {
 		})
 	})
 }
+
+func TestDeparseFieldOfNumber(t *testing.T) {
+	Convey("Given a field of a number without parentheses", t, func() {
+		s, err := ParseOne("SELECT 0 .a")
+		So(err, ShouldBeNil)
+		Convey("When it is deparsed", func() {
+			text := Deparse(s)
+			Convey("Then the number does not take the dot", func() {
+				So(text, ShouldEqual, "SELECT 0 .a")
+			})
+		})
+	})
+}

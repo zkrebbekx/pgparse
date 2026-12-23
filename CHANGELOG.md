@@ -38,6 +38,7 @@ them is a `RawStmt`. In v1.6.1, 28,806 were. The new API is additive.
 ### Fixed
 - A function body in `BEGIN ATOMIC ... END` stays in one statement. A semicolon in
   the body divided it before.
+- `Deparse` keeps the space in `0 .a`, so the number does not take the dot.
 
 ## [1.6.1] — 2026-12-24
 
