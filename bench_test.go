@@ -1,6 +1,10 @@
 package pgparse
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 // benchQueries returns representative queries spanning simple to complex,
 // used by the benchmarks.
@@ -62,6 +66,64 @@ func BenchmarkTokenize(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		if _, err := Tokenize(q); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+// tpchStmts returns the TPC-H queries and their parse trees.
+func tpchStmts(b *testing.B) ([]string, []Stmt) {
+	b.Helper()
+	files, err := filepath.Glob("testdata/tpch/*.sql")
+	if err != nil || len(files) == 0 {
+		b.Fatalf("no TPC-H corpus: %v", err)
+	}
+	var queries []string
+	var stmts []Stmt
+	for _, f := range files {
+		raw, err := os.ReadFile(filepath.Clean(f))
+		if err != nil {
+			b.Fatal(err)
+		}
+		res, err := Parse(string(raw))
+		if err != nil {
+			b.Fatal(err)
+		}
+		queries = append(queries, string(raw))
+		stmts = append(stmts, res.Stmts...)
+	}
+	return queries, stmts
+}
+
+// The TPC-H benchmarks do the work for all 22 queries in each iteration.
+
+func BenchmarkTPCHParse(b *testing.B) {
+	queries, _ := tpchStmts(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		for _, q := range queries {
+			if _, err := Parse(q); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+}
+
+func BenchmarkTPCHDeparse(b *testing.B) {
+	_, stmts := tpchStmts(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		for _, s := range stmts {
+			Deparse(s)
+		}
+	}
+}
+
+func BenchmarkTPCHWalk(b *testing.B) {
+	_, stmts := tpchStmts(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		for _, s := range stmts {
+			Walk(s, func(Node) bool { return true })
 		}
 	}
 }

@@ -12,8 +12,25 @@ import "strings"
 // ---------------------------------------------------------------------------
 
 func (p *parser) isWord(s string) bool {
-	t := p.cur()
-	return (t.Type == TokenIdent || t.Type == TokenKeyword) && strings.EqualFold(t.Val, s)
+	t := &p.toks[p.pos]
+	return (t.Type == TokenIdent || t.Type == TokenKeyword) && wordEqual(t.Val, s)
+}
+
+// wordEqual reports whether v is the lowercase ASCII word, in any letter case.
+func wordEqual(v, word string) bool {
+	if len(v) != len(word) {
+		return false
+	}
+	for i := range len(v) {
+		c := v[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != word[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *parser) acceptWord(s string) bool {
@@ -105,13 +122,15 @@ func (p *parser) parseCreate() (Stmt, error) {
 // the statement as a RawStmt. This best-effort fallback applies only to DDL —
 // DML and query parsing report errors normally.
 func (p *parser) ddlOrRaw(parse func() (Stmt, error)) (Stmt, error) {
-	start := p.stmtStart
+	start, depth := p.stmtStart, p.depth
 	stmt, err := parse()
 	// Fall back when the structured parse failed, or succeeded but left trailing
 	// tokens before the statement boundary (an unmodelled tail such as INHERITS,
 	// WITH (...) storage options, TABLESPACE, or PARTITION BY).
 	if err != nil || !p.atStmtEnd() {
-		p.pos = start
+		// The failed parse can stop at any depth. Restore it, or each fallback
+		// takes away from the depth that the rest of the script can use.
+		p.pos, p.depth = start, depth
 		return p.parseRawStmt()
 	}
 	return stmt, nil
@@ -119,7 +138,7 @@ func (p *parser) ddlOrRaw(parse func() (Stmt, error)) (Stmt, error) {
 
 // atStmtEnd reports whether the parser is at a statement boundary.
 func (p *parser) atStmtEnd() bool {
-	return p.atEOF() || p.cur().Type == TokenSemicolon
+	return p.atEOF() || p.tokType() == TokenSemicolon
 }
 
 func (p *parser) parseCreateTable(temp bool) (Stmt, error) {
@@ -136,7 +155,7 @@ func (p *parser) parseCreateTable(temp bool) (Stmt, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p.cur().Type != TokenRParen {
+	if p.tokType() != TokenRParen {
 		err = p.parseTableElements(ct)
 		if err != nil {
 			return nil, err
@@ -263,7 +282,7 @@ func (p *parser) parseReferences() (*TableName, []string, error) {
 		return nil, nil, err
 	}
 	var cols []string
-	if p.cur().Type == TokenLParen {
+	if p.tokType() == TokenLParen {
 		cols, err = p.parseNameList()
 		if err != nil {
 			return nil, nil, err
@@ -363,7 +382,7 @@ func (p *parser) parseCreateView(orReplace, temp bool) (Stmt, error) {
 		return nil, err
 	}
 	v := &CreateViewStmt{Name: name, OrReplace: orReplace, Temporary: temp}
-	if p.cur().Type == TokenLParen {
+	if p.tokType() == TokenLParen {
 		v.Columns, err = p.parseNameList()
 		if err != nil {
 			return nil, err
@@ -388,7 +407,7 @@ func (p *parser) parseCreateIndex(unique bool) (Stmt, error) {
 	}
 	idx := &CreateIndexStmt{Unique: unique, IfNotExists: ine}
 	// Optional index name before ON.
-	if p.cur().Type == TokenIdent {
+	if p.tokType() == TokenIdent {
 		idx.Name = identText(p.advance())
 	}
 	if !p.acceptKw(kwOn) {

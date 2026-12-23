@@ -35,30 +35,46 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 // Next returns the next token, skipping whitespace and comments.
 func (l *Lexer) Next() Token {
 	l.skipTrivia()
-	if l.pos >= len(l.src) {
-		return Token{Type: TokenEOF, Pos: l.pos}
-	}
 	start := l.pos
-	c := l.src[l.pos]
-
-	switch {
-	case c == '\'':
-		return l.scanString(start)
-	case c == '"':
-		return l.scanQuotedIdent(start)
-	case c == '$':
-		return l.scanDollar(start)
-	case isDigit(c):
-		return l.scanNumber(start)
-	case c == '.' && l.pos+1 < len(l.src) && isDigit(l.src[l.pos+1]):
-		return l.scanNumber(start)
-	case isStringPrefix(c) && l.pos+1 < len(l.src) && l.src[l.pos+1] == '\'':
-		// Prefixed string literal: E'...' (escape), B'...' (bit), X'...' (hex).
-		return l.scanPrefixedString(start, c)
-	case isIdentStart(c):
+	if start >= len(l.src) {
+		return Token{Type: TokenEOF, Pos: start}
+	}
+	c := l.src[start]
+	class := charClass[c]
+	if class&classStart != 0 {
+		if l.byteAt(start+1) == '\'' && isStringPrefix(c) {
+			// Prefixed string literal: E'...' (escape), B'...' (bit), X'...' (hex).
+			return l.scanPrefixedString(start, c)
+		}
 		return l.scanIdent(start)
 	}
-	return l.scanOperator(start)
+	if class&classDigit != 0 {
+		return l.scanNumber(start)
+	}
+	if class&classOp != 0 {
+		return l.scanOperator(start)
+	}
+	switch c {
+	case '\'':
+		return l.scanString(start)
+	case '"':
+		return l.scanQuotedIdent(start)
+	case '$':
+		return l.scanDollar(start)
+	case '.':
+		if isDigit(l.byteAt(start + 1)) {
+			return l.scanNumber(start)
+		}
+	}
+	return l.scanPunct(start, c)
+}
+
+// byteAt returns the source byte at i, or 0 past the end.
+func (l *Lexer) byteAt(i int) byte {
+	if i < len(l.src) {
+		return l.src[i]
+	}
+	return 0
 }
 
 // tokenizeInto scans the entire input, appending tokens to dst (which the
@@ -86,17 +102,25 @@ func (l *Lexer) errTok(pos int, msg string) Token {
 	return Token{Type: TokenError, Val: msg, Pos: pos}
 }
 
+// skipTrivia moves past whitespace and comments.
 func (l *Lexer) skipTrivia() {
-	for l.pos < len(l.src) {
-		c := l.src[l.pos]
+	for {
+		src, pos := l.src, l.pos
+		for pos < len(src) && charClass[src[pos]]&classSpace != 0 {
+			pos++
+		}
+		l.pos = pos
+		if pos+1 >= len(src) {
+			return
+		}
 		switch {
-		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
-			l.pos++
-		case c == '-' && l.pos+1 < len(l.src) && l.src[l.pos+1] == '-':
-			for l.pos < len(l.src) && l.src[l.pos] != '\n' {
-				l.pos++
+		case src[pos] == '-' && src[pos+1] == '-':
+			n := strings.IndexByte(src[pos:], '\n')
+			if n < 0 {
+				n = len(src) - pos
 			}
-		case c == '/' && l.pos+1 < len(l.src) && l.src[l.pos+1] == '*':
+			l.pos = pos + n
+		case src[pos] == '/' && src[pos+1] == '*':
 			l.skipBlockComment()
 		default:
 			return
@@ -239,63 +263,94 @@ func (l *Lexer) scanNumber(start int) Token {
 	return Token{Type: TokenNumber, Val: l.src[start:l.pos], Pos: start}
 }
 
+// maxKeywordLen is the length of the longest keyword, "partition",
+// "returning", "recursive" and "intersect".
+const maxKeywordLen = 9
+
 // scanIdent reads an unquoted identifier and resolves it against the keyword
-// table. keyword folding is case-insensitive without allocating when the source
-// is already lowercase.
+// table. Keywords match in any letter case.
 func (l *Lexer) scanIdent(start int) Token {
-	for l.pos < len(l.src) && isIdentPart(l.src[l.pos]) {
-		l.pos++
+	src, end := l.src, start
+	var seen byte // every class bit in the word
+	for end < len(src) {
+		c := charClass[src[end]]
+		if c&classWord == 0 {
+			break
+		}
+		seen |= c
+		end++
 	}
-	raw := l.src[start:l.pos]
-	key := raw
-	if hasUpper(raw) {
-		key = strings.ToLower(raw)
+	l.pos = end
+	raw := src[start:end]
+	plain := seen&classUpper == 0
+	t := Token{Type: TokenIdent, Val: raw, Pos: start, plain: plain}
+	if len(raw) > maxKeywordLen {
+		return t
 	}
-	if kw := lookupKeyword(key); kw != kwNone {
-		return Token{Type: TokenKeyword, Val: raw, kw: kw, Pos: start}
+	if plain {
+		t.kw = lookupKeyword(raw)
+	} else {
+		var buf [maxKeywordLen]byte
+		t.kw = lookupKeyword(string(lowerInto(buf[:0], raw)))
 	}
-	return Token{Type: TokenIdent, Val: raw, Pos: start}
+	if t.kw != kwNone {
+		t.Type = TokenKeyword
+	}
+	return t
 }
 
-// scanOperator reads punctuation and operators. Non-operator punctuation has
-// dedicated single-character tokens. For operators it follows PostgreSQL: a
-// maximal run of operator characters forms one operator. Runs that exactly match
-// an arithmetic or comparison operator get a dedicated token type (so the parser
-// can assign fixed precedence); every other run — JSON/array, bitwise, regex,
-// and geometric operators (-> ->> #> @> <@ ?| << >> ~* !~ <<| &< <-> ...) —
-// becomes a TokenOp carrying the operator text.
-func (l *Lexer) scanOperator(start int) Token {
-	c := l.src[start]
-	mk := func(t TokenType, n int) Token {
-		l.pos += n
-		return Token{Type: t, Val: l.src[start : start+n], Pos: start}
+// lowerInto appends s to dst with ASCII letters in lower case.
+func lowerInto(dst []byte, s string) []byte {
+	for i := range len(s) {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		dst = append(dst, c)
 	}
+	return dst
+}
+
+// scanPunct reads a punctuation token: a character that is not a letter, a
+// digit, a quote or an operator character.
+func (l *Lexer) scanPunct(start int, c byte) Token {
+	var typ TokenType
+	n := 1
 	switch c {
 	case ',':
-		return mk(TokenComma, 1)
+		typ = TokenComma
 	case ';':
-		return mk(TokenSemicolon, 1)
+		typ = TokenSemicolon
 	case '(':
-		return mk(TokenLParen, 1)
+		typ = TokenLParen
 	case ')':
-		return mk(TokenRParen, 1)
+		typ = TokenRParen
 	case '[':
-		return mk(TokenLBracket, 1)
+		typ = TokenLBracket
 	case ']':
-		return mk(TokenRBracket, 1)
+		typ = TokenRBracket
 	case '.':
-		return mk(TokenDot, 1)
+		typ = TokenDot
 	case ':':
-		if start+1 < len(l.src) && l.src[start+1] == ':' {
-			return mk(TokenCast, 2)
+		typ = TokenColon
+		if l.byteAt(start+1) == ':' {
+			typ, n = TokenCast, 2
 		}
-		return mk(TokenColon, 1)
-	}
-	if !isOpChar(c) {
+	default:
 		return l.errTok(start, "unexpected character "+string(c))
 	}
-	// Maximal run of operator characters.
-	end := start
+	l.pos = start + n
+	return Token{Type: typ, Val: l.src[start:l.pos], Pos: start}
+}
+
+// scanOperator reads an operator. It follows PostgreSQL: a maximal run of
+// operator characters forms one operator. Runs that exactly match an arithmetic
+// or comparison operator get a dedicated token type (so the parser can assign
+// fixed precedence); every other run — JSON/array, bitwise, regex, and geometric
+// operators (-> ->> #> @> <@ ?| << >> ~* !~ <<| &< <-> ...) — becomes a TokenOp
+// carrying the operator text.
+func (l *Lexer) scanOperator(start int) Token {
+	end := start + 1
 	for end < len(l.src) && isOpChar(l.src[end]) {
 		end++
 	}
@@ -339,20 +394,47 @@ func operatorType(run string) TokenType {
 	return TokenOp
 }
 
-// isOpChar reports whether c is a PostgreSQL operator character.
-func isOpChar(c byte) bool {
-	switch c {
-	case '+', '-', '*', '/', '<', '>', '=', '~', '!', '@', '#', '%', '^', '&', '|', '`', '?':
-		return true
-	}
-	return false
-}
+// The character classes, as bits of a charClass entry.
+const (
+	classSpace = 1 << iota // whitespace
+	classStart             // starts an identifier
+	classWord              // continues an identifier
+	classUpper             // an ASCII upper-case letter
+	classDigit             // a decimal digit
+	classOp                // a PostgreSQL operator character
+)
 
-func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+// charClass maps each byte to its classes: 16 rows of 16 bytes. A constant
+// string needs no initialisation and no bounds check for a byte index. Every
+// entry also has the unused bit 0x40, which makes it a printable character:
+//
+//	@ no class             A space       D '$'
+//	F letter, _ or >= 0x80 N upper case  T digit   ` operator
+//
+// TestCharClass checks each entry.
+const charClass = "" +
+	"@@@@@@@@@AAAAA@@" +
+	"@@@@@@@@@@@@@@@@" +
+	"A`@`D``@@@``@`@`" +
+	"TTTTTTTTTT@@````" +
+	"`NNNNNNNNNNNNNNN" +
+	"NNNNNNNNNNN@@@`F" +
+	"`FFFFFFFFFFFFFFF" +
+	"FFFFFFFFFFF@`@`@" +
+	"FFFFFFFFFFFFFFFF" +
+	"FFFFFFFFFFFFFFFF" +
+	"FFFFFFFFFFFFFFFF" +
+	"FFFFFFFFFFFFFFFF" +
+	"FFFFFFFFFFFFFFFF" +
+	"FFFFFFFFFFFFFFFF" +
+	"FFFFFFFFFFFFFFFF" +
+	"FFFFFFFFFFFFFFFF"
 
-func isIdentStart(c byte) bool { return c == '_' || (c|0x20 >= 'a' && c|0x20 <= 'z') || c >= 0x80 }
+func isOpChar(c byte) bool { return charClass[c]&classOp != 0 }
 
-func isIdentPart(c byte) bool { return isIdentStart(c) || isDigit(c) || c == '$' }
+func isDigit(c byte) bool { return charClass[c]&classDigit != 0 }
+
+func isIdentStart(c byte) bool { return charClass[c]&classStart != 0 }
 
 // isDollarTagChar reports whether c may appear in a dollar-quote tag (no '$').
 func isDollarTagChar(c byte) bool { return isIdentStart(c) || isDigit(c) }

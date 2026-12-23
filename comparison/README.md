@@ -6,16 +6,18 @@ the real PostgreSQL parser) and [GoSQLX](https://github.com/ajitpratap0/GoSQLX)
 (another pure-Go parser), over the **TPC-H** query corpus in
 [`../testdata/tpch`](../testdata/tpch) plus a curated feature set.
 
-Versions under test (pinned in `go.mod`): `pg_query_go` **v6.2.2**, GoSQLX
-**v1.14.0**, and (for `make memcompare`) the wasm
-[`go-pgquery`](https://github.com/wasilibs/go-pgquery) on wazero v1.12.0.
+Versions under test (pinned in `go.mod`): `pg_query_go` **v18.1.0**, GoSQLX
+**v1.19.0**, and (for `make memcompare`) the wasm
+[`go-pgquery`](https://github.com/wasilibs/go-pgquery) of **2026-12-22** on
+wazero v1.12.0. GoSQLX v1.19 needs Go 1.27, so this module does too. The root
+module needs only Go 1.26.
 
 - `BenchmarkCorpus_*` / `TestReport` — latency, bytes, allocs: pgparse vs pg_query_go.
 - `TestCompleteness` — a 23-feature acceptance matrix across all three engines.
 - `TestRegressCompleteness` — breadth over a subset of the **PostgreSQL
   regression suite** ([`testdata/regress`](testdata/regress)): each file split
   into statements, scored as the fraction of `pg_query_go`-valid statements that
-  pgparse / GoSQLX also accept. ~7,985 valid statements; pgparse 97.8%, GoSQLX 48.4%.
+  pgparse / GoSQLX also accept. ~7,985 valid statements; pgparse 99.4%, GoSQLX 94.4%.
 - `cmd/memprobe` + `cmd/memprobe-cgo` — CPU/RAM probes used by `make memcompare`,
   comparing pgparse, GoSQLX, the cgo `pg_query_go`, and the wasm
   [`go-pgquery`](https://github.com/wasilibs/go-pgquery) on latency and peak RSS,
@@ -30,12 +32,14 @@ imported by the library itself.
 
 ```bash
 # from this directory
-CGO_CFLAGS="-DHAVE_STRCHRNUL -Wno-error" go test -bench=Corpus -benchmem
-CGO_CFLAGS="-DHAVE_STRCHRNUL -Wno-error" go test -run=TestReport -v
+go test -bench=Corpus -benchmem
+go test -run=TestReport -v
 ```
 
-`CGO_CFLAGS` works around a `strchrnul` redefinition between recent macOS SDKs
-and libpg_query's bundled copy; it is harmless on other platforms.
+Do not set `CGO_CFLAGS`. It replaces Go's default `-O2 -g`, so the C code of
+`pg_query_go` is compiled without optimization and runs 4 to 5 times slower. If
+your SDK needs an extra flag, keep the defaults:
+`CGO_CFLAGS="-O2 -g <flag>"`.
 
 ## What is measured
 

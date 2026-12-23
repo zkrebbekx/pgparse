@@ -1,6 +1,9 @@
 package pgparse
 
 import (
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -72,6 +75,54 @@ func TestDeparseWindowDef(t *testing.T) {
 			})
 			Convey("Then it renders the window specification", func() {
 				So(got, ShouldResemble, []string{"(PARTITION BY a ORDER BY b ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)"})
+			})
+		})
+	})
+}
+
+// scanNodes returns every node of the tree at n in pre-order. It finds child
+// nodes by reflection only, so it sees a field that the typed walk misses.
+func scanNodes(n Node) []Node {
+	nodes := []Node{n}
+	walkScan(reflect.ValueOf(n).Elem(), func(c Node) bool {
+		nodes = append(nodes, scanNodes(c)...)
+		return false // scanNodes already descended
+	})
+	return nodes
+}
+
+func TestWalkMatchesReflection(t *testing.T) {
+	Convey("Given every statement of the bundled corpus", t, func() {
+		files, err := filepath.Glob("comparison/testdata/regress/*.sql")
+		So(err, ShouldBeNil)
+		So(files, ShouldNotBeEmpty)
+		var stmts []Stmt
+		for _, f := range files {
+			raw, err := os.ReadFile(filepath.Clean(f))
+			So(err, ShouldBeNil)
+			for _, sql := range splitSQL(string(raw)) {
+				if res, err := Parse(sql); err == nil {
+					stmts = append(stmts, res.Stmts...)
+				}
+			}
+		}
+		Convey("When each one is walked", func() {
+			different := 0
+			kinds := map[reflect.Type]bool{}
+			for _, s := range stmts {
+				var got []Node
+				Walk(s, func(n Node) bool {
+					got = append(got, n)
+					kinds[reflect.TypeOf(n)] = true
+					return true
+				})
+				if !slices.Equal(got, scanNodes(s)) {
+					different++
+				}
+			}
+			Convey("Then it visits the nodes that a reflection scan finds, in the same order", func() {
+				So(different, ShouldEqual, 0)
+				So(len(kinds), ShouldBeGreaterThan, 25)
 			})
 		})
 	})

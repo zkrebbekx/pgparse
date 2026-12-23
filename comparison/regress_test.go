@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	pgquery "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/pganalyze/pg_query_go/v18"
 	"github.com/zkrebbekx/pgparse"
 )
 
@@ -159,7 +159,7 @@ func BenchmarkRegress_pg_query_go(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		for _, q := range qs {
-			_, _ = pgquery.Parse(q)
+			_, _ = pgquery.Parse(q, pgquery.ParseDefault)
 		}
 	}
 }
@@ -177,7 +177,7 @@ func TestRegressSpeed(t *testing.T) {
 	}))
 	pgRes := testing.Benchmark(benchLoop(func() {
 		for _, q := range qs {
-			_, _ = pgquery.Parse(q)
+			_, _ = pgquery.Parse(q, pgquery.ParseDefault)
 		}
 	}))
 

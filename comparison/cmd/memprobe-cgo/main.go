@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"os"
 
-	pgcgo "github.com/pganalyze/pg_query_go/v6"
+	pgcgo "github.com/pganalyze/pg_query_go/v18"
 
 	"github.com/zkrebbekx/pgparse/comparison/internal/probe"
 )
@@ -23,7 +23,7 @@ func main() {
 	flag.Parse()
 	cfg := probe.Config{
 		Engine: "pgquery",
-		Parse:  func(s string) (any, error) { return pgcgo.Parse(s) },
+		Parse:  func(s string) (any, error) { return pgcgo.Parse(s, pgcgo.ParseDefault) },
 		Conc:   *conc,
 		Iters:  *iters,
 		Corpus: *corpus,

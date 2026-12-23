@@ -48,10 +48,11 @@ const (
 // Token is a single lexical unit. Val aliases the source string (no copy), so a
 // Token costs no heap allocation beyond the slice header.
 type Token struct {
-	Type TokenType
-	Val  string  // exact source text of the token
-	kw   keyword // non-zero when Type == TokenKeyword
-	Pos  int     // byte offset into the source
+	Val   string // exact source text of the token
+	Pos   int    // byte offset into the source
+	Type  TokenType
+	kw    keyword // non-zero when Type == TokenKeyword
+	plain bool    // a word with no quotes and no upper-case letters
 }
 
 // keyword is an interned SQL keyword id. Zero means "not a keyword".
