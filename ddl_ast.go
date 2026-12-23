@@ -84,6 +84,8 @@ type CreateIndexStmt struct {
 	Using       string // access method (btree, gin, ...)
 	Columns     []IndexElem
 	Where       Expr // partial-index predicate
+
+	Concurrently bool // CREATE INDEX CONCURRENTLY
 }
 
 // IndexElem is one indexed column or expression.

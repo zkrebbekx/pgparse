@@ -3,57 +3,33 @@ package comparison
 import (
 	"cmp"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
-	pgquery "github.com/pganalyze/pg_query_go/v18"
 	"github.com/zkrebbekx/pgparse"
 )
-
-var nearRe = regexp.MustCompile(` near .*$`)
 
 // TestRegressFailures buckets the statements that pg_query_go accepts but
 // pgparse rejects, by a normalised error reason, to prioritise grammar work.
 func TestRegressFailures(t *testing.T) {
-	files, _ := filepath.Glob("testdata/regress/*.sql")
-	if len(files) == 0 {
-		t.Skip("no corpus")
-	}
+	offset := regexp.MustCompile(`offset \d+|line \d+, column \d+`)
+	near := regexp.MustCompile(` near .*$`)
 	reason := map[string]int{}
 	sample := map[string]string{}
 	var fails int
-	for _, file := range files {
-		raw, _ := os.ReadFile(filepath.Clean(file))
-		stmts, err := pgquery.SplitWithScanner(string(raw), true)
-		if err != nil {
-			continue
-		}
-		for _, stmt := range stmts {
-			s := strings.TrimSpace(stmt)
-			if s == "" || strings.HasPrefix(s, "\\") {
-				continue
-			}
-			if !safeParse(pgParse, s) {
-				continue
-			}
-			_, perr := pgparse.Parse(s)
-			if perr == nil {
+	for _, file := range loadRegress(t) {
+		for _, s := range file.stmts {
+			_, err := pgparse.Parse(s)
+			if err == nil {
 				continue
 			}
 			fails++
-			key := nearRe.ReplaceAllString(perr.Error(), "")
-			key = regexp.MustCompile(`offset \d+`).ReplaceAllString(key, "offset N")
+			key := offset.ReplaceAllString(near.ReplaceAllString(err.Error(), ""), "N")
 			reason[key]++
 			if sample[key] == "" {
-				one := s
-				if len(one) > 90 {
-					one = one[:90]
-				}
-				sample[key] = strings.Join(strings.Fields(one), " ")
+				sample[key] = strings.Join(strings.Fields(s[:min(len(s), 90)]), " ")
 			}
 		}
 	}

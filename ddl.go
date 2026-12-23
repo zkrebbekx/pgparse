@@ -58,19 +58,7 @@ func isUtilityStart(t Token) bool {
 
 // parseObjectName parses an optionally schema-qualified object name (no alias).
 func (p *parser) parseObjectName() (*TableName, error) {
-	name, err := p.parseIdent("name")
-	if err != nil {
-		return nil, err
-	}
-	tn := &TableName{Name: name}
-	if p.acceptType(TokenDot) {
-		tn.Schema = name
-		tn.Name, err = p.parseIdent("name")
-		if err != nil {
-			return nil, err
-		}
-	}
-	return tn, nil
+	return p.parseQualified()
 }
 
 // parseIfNotExists consumes an optional "IF NOT EXISTS".
@@ -400,12 +388,12 @@ func (p *parser) parseCreateView(orReplace, temp bool) (Stmt, error) {
 }
 
 func (p *parser) parseCreateIndex(unique bool) (Stmt, error) {
-	p.acceptWord("concurrently")
+	concurrently := p.acceptWord("concurrently")
 	ine, err := p.parseIfNotExists()
 	if err != nil {
 		return nil, err
 	}
-	idx := &CreateIndexStmt{Unique: unique, IfNotExists: ine}
+	idx := &CreateIndexStmt{Unique: unique, IfNotExists: ine, Concurrently: concurrently}
 	// Optional index name before ON.
 	if p.tokType() == TokenIdent {
 		idx.Name = identText(p.advance())

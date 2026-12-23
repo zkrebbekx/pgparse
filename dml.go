@@ -7,9 +7,15 @@ func (p *parser) parseInsert(with []*CTE) (*InsertStmt, error) {
 	if !p.acceptKw(kwInto) {
 		return nil, p.errf(p.cur(), "expected INTO after INSERT")
 	}
-	tn, err := p.parseTableName()
+	tn, err := p.parseQualified()
 	if err != nil {
 		return nil, err
+	}
+	if p.acceptKw(kwAs) {
+		tn.Alias, err = p.parseIdent("table alias")
+		if err != nil {
+			return nil, err
+		}
 	}
 	ins := &InsertStmt{With: with, Table: tn}
 
@@ -20,44 +26,121 @@ func (p *parser) parseInsert(with []*CTE) (*InsertStmt, error) {
 		}
 	}
 
-	switch {
-	case p.isKw(kwDefault):
-		p.advance()
-		if !p.acceptKw(kwValues) {
-			return nil, p.errf(p.cur(), "expected VALUES after DEFAULT")
-		}
-		ins.DefaultValues = true
-	case p.acceptKw(kwValues):
-		rows, err := p.parseValuesRows()
-		if err != nil {
-			return nil, err
-		}
-		ins.Rows = rows
-	case p.isKw(kwSelect) || p.isKw(kwWith) || p.isKw(kwValues) || p.tokType() == TokenLParen:
-		sel, err := p.parseSelect()
-		if err != nil {
-			return nil, err
-		}
-		ins.Select = sel
-	default:
-		return nil, p.errf(p.cur(), "expected VALUES, SELECT, or DEFAULT VALUES in INSERT")
+	err = p.parseInsertSource(ins)
+	if err != nil {
+		return nil, err
 	}
-
 	if p.isKw(kwOn) {
-		oc, err := p.parseOnConflict()
+		ins.OnConflict, err = p.parseOnConflict()
 		if err != nil {
 			return nil, err
 		}
-		ins.OnConflict = oc
 	}
-	if p.acceptKw(kwReturning) {
-		ret, err := p.parseSelectList()
-		if err != nil {
-			return nil, err
-		}
-		ins.Returning = ret
+	ins.Returning, ins.ReturningAliases, err = p.parseReturning()
+	if err != nil {
+		return nil, err
 	}
 	return ins, nil
+}
+
+// parseInsertSource parses the rows that ins inserts: [OVERRIDING ... VALUE]
+// and VALUES or a query, or DEFAULT VALUES.
+func (p *parser) parseInsertSource(ins *InsertStmt) error {
+	switch {
+	case p.acceptWords("overriding", "user", "value"):
+		ins.Overriding = "USER"
+	case p.acceptWords("overriding", "system", "value"):
+		ins.Overriding = "SYSTEM"
+	case p.acceptKw(kwDefault):
+		if !p.acceptKw(kwValues) {
+			return p.errf(p.cur(), "expected VALUES after DEFAULT")
+		}
+		ins.DefaultValues = true
+		return nil
+	}
+	var err error
+	if p.acceptKw(kwValues) {
+		ins.Rows, err = p.parseValuesRows()
+		// With a set operation or a clause such as ORDER BY, VALUES is a query.
+		if err == nil && p.queryContinues() {
+			ins.Select, err = p.parseSelectFrom(&SelectStmt{Values: ins.Rows})
+			ins.Rows = nil
+		}
+		return err
+	}
+	if !p.isSelectStart() && p.tokType() != TokenLParen {
+		return p.errf(p.cur(), "expected VALUES, SELECT, or DEFAULT VALUES in INSERT")
+	}
+	ins.Select, err = p.parseSelect()
+	return err
+}
+
+// parseReturning parses the optional RETURNING clause of a data-modifying
+// statement: RETURNING [WITH (OLD|NEW AS name, ...)] targets.
+func (p *parser) parseReturning() ([]SelectItem, ReturningAliases, error) {
+	var names ReturningAliases
+	if !p.acceptKw(kwReturning) {
+		return nil, names, nil
+	}
+	if p.acceptKw(kwWith) {
+		if err := p.parseReturningAliases(&names); err != nil {
+			return nil, names, err
+		}
+	}
+	if p.atSelectListEnd() {
+		return nil, names, p.errf(p.cur(), "expected an expression after RETURNING")
+	}
+	items, err := p.parseSelectList()
+	return items, names, err
+}
+
+// parseReturningAliases parses (OLD|NEW AS name [, ...]) into names.
+func (p *parser) parseReturningAliases(names *ReturningAliases) error {
+	if _, err := p.expectType(TokenLParen, "'(' after RETURNING WITH"); err != nil {
+		return err
+	}
+	for {
+		target := &names.New
+		if p.acceptWord("old") {
+			target = &names.Old
+		} else if err := p.expectWord("new"); err != nil {
+			return err
+		}
+		if !p.acceptKw(kwAs) || *target != "" {
+			return p.errf(p.cur(), "expected one AS name for each of OLD and NEW")
+		}
+		name, err := p.parseIdent("row alias")
+		if err != nil {
+			return err
+		}
+		*target = name
+		if !p.acceptType(TokenComma) {
+			break
+		}
+	}
+	_, err := p.expectType(TokenRParen, "')' after RETURNING WITH")
+	return err
+}
+
+// parseDMLWhere parses the condition after the WHERE of UPDATE or DELETE, which
+// can be CURRENT OF cursor.
+func (p *parser) parseDMLWhere() (Expr, error) {
+	if !p.acceptWords("current", "of") {
+		return p.parseExpr()
+	}
+	cursor, err := p.parseIdent("cursor name")
+	if err != nil {
+		return nil, err
+	}
+	return &CurrentOfExpr{Cursor: cursor}, nil
+}
+
+// parseValue parses an expression, or DEFAULT, as the value of a column.
+func (p *parser) parseValue() (Expr, error) {
+	if p.acceptKw(kwDefault) {
+		return p.newLiteral(LitDefault, "DEFAULT"), nil
+	}
+	return p.parseExpr()
 }
 
 func (p *parser) parseValuesRows() ([][]Expr, error) {
@@ -68,15 +151,11 @@ func (p *parser) parseValuesRows() ([][]Expr, error) {
 		}
 		base := len(p.scratch.exprs)
 		for {
-			if p.acceptKw(kwDefault) {
-				p.scratch.exprs = append(p.scratch.exprs, p.newLiteral(LitString, "DEFAULT"))
-			} else {
-				e, err := p.parseExpr()
-				if err != nil {
-					return nil, err
-				}
-				p.scratch.exprs = append(p.scratch.exprs, e)
+			e, err := p.parseValue()
+			if err != nil {
+				return nil, err
 			}
+			p.scratch.exprs = append(p.scratch.exprs, e)
 			if !p.acceptType(TokenComma) {
 				break
 			}
@@ -151,7 +230,11 @@ func (p *parser) parseConflictTarget(oc *OnConflict) error {
 // parseUpdate parses UPDATE table SET ... [FROM ...] [WHERE ...] [RETURNING ...].
 func (p *parser) parseUpdate(with []*CTE) (*UpdateStmt, error) {
 	p.advance() // UPDATE
-	tn, err := p.parseTableName()
+	tn, err := p.parseTarget()
+	if err != nil {
+		return nil, err
+	}
+	tn.Alias, _, err = p.parseTableAlias()
 	if err != nil {
 		return nil, err
 	}
@@ -170,16 +253,14 @@ func (p *parser) parseUpdate(with []*CTE) (*UpdateStmt, error) {
 		}
 	}
 	if p.acceptKw(kwWhere) {
-		up.Where, err = p.parseExpr()
+		up.Where, err = p.parseDMLWhere()
 		if err != nil {
 			return nil, err
 		}
 	}
-	if p.acceptKw(kwReturning) {
-		up.Returning, err = p.parseSelectList()
-		if err != nil {
-			return nil, err
-		}
+	up.Returning, up.ReturningAliases, err = p.parseReturning()
+	if err != nil {
+		return nil, err
 	}
 	return up, nil
 }
@@ -190,7 +271,11 @@ func (p *parser) parseDelete(with []*CTE) (*DeleteStmt, error) {
 	if !p.acceptKw(kwFrom) {
 		return nil, p.errf(p.cur(), "expected FROM after DELETE")
 	}
-	tn, err := p.parseTableName()
+	tn, err := p.parseTarget()
+	if err != nil {
+		return nil, err
+	}
+	tn.Alias, _, err = p.parseTableAlias()
 	if err != nil {
 		return nil, err
 	}
@@ -202,16 +287,14 @@ func (p *parser) parseDelete(with []*CTE) (*DeleteStmt, error) {
 		}
 	}
 	if p.acceptKw(kwWhere) {
-		del.Where, err = p.parseExpr()
+		del.Where, err = p.parseDMLWhere()
 		if err != nil {
 			return nil, err
 		}
 	}
-	if p.acceptKw(kwReturning) {
-		del.Returning, err = p.parseSelectList()
-		if err != nil {
-			return nil, err
-		}
+	del.Returning, del.ReturningAliases, err = p.parseReturning()
+	if err != nil {
+		return nil, err
 	}
 	return del, nil
 }
@@ -252,14 +335,15 @@ func (p *parser) parseAssignment() (Assignment, error) {
 	if !p.acceptType(TokenEq) {
 		return Assignment{}, p.errf(p.cur(), "expected '=' in assignment")
 	}
-	a.Value, err = p.parseExpr()
+	a.Value, err = p.parseValue()
 	if err != nil {
 		return Assignment{}, err
 	}
 	return a, nil
 }
 
-// parseMultiAssignment parses "(a, b) = (v1, v2)" or "(a, b) = (SELECT ...)".
+// parseMultiAssignment parses "(a, b) = (v1, v2)", "(a, b) = (SELECT ...)" or
+// "(a, b) = ROW(...)".
 func (p *parser) parseMultiAssignment() (Assignment, error) {
 	cols, err := p.parseNameList()
 	if err != nil {
@@ -269,26 +353,50 @@ func (p *parser) parseMultiAssignment() (Assignment, error) {
 		return Assignment{}, p.errf(p.cur(), "expected '=' after column list")
 	}
 	a := Assignment{Columns: cols}
-	if _, err := p.expectType(TokenLParen, "'(' for value list"); err != nil {
-		return Assignment{}, err
+	if p.tokType() != TokenLParen {
+		a.Value, err = p.parseExpr()
+		return a, err
 	}
-	if p.isKw(kwSelect) || p.isKw(kwWith) {
-		sub, err := p.parseSelect()
-		if err != nil {
-			return Assignment{}, err
-		}
-		a.Value = &SubqueryExpr{Select: sub}
+	p.advance() // (
+	if p.isKw(kwDefault) {
+		a.Values, err = p.parseValueList(nil)
 	} else {
-		vals, err := p.parseExprList()
-		if err != nil {
-			return Assignment{}, err
+		var sub *SelectStmt
+		var first Expr
+		sub, first, err = p.parseSubqueryOrExpr()
+		switch {
+		case err != nil:
+		case sub != nil:
+			a.Value = &SubqueryExpr{Select: sub}
+		default:
+			a.Values, err = p.parseValueList(first)
 		}
-		a.Values = vals
+	}
+	if err != nil {
+		return Assignment{}, err
 	}
 	if _, err := p.expectType(TokenRParen, "')' after value list"); err != nil {
 		return Assignment{}, err
 	}
 	return a, nil
+}
+
+// parseValueList parses the values after first, or all of them when first is
+// nil. A value can be DEFAULT.
+func (p *parser) parseValueList(first Expr) ([]Expr, error) {
+	base := len(p.scratch.exprs)
+	if first != nil {
+		p.scratch.exprs = append(p.scratch.exprs, first)
+	}
+	for first == nil || p.acceptType(TokenComma) {
+		e, err := p.parseValue()
+		if err != nil {
+			return nil, err
+		}
+		first = e
+		p.scratch.exprs = append(p.scratch.exprs, e)
+	}
+	return p.popExprs(base), nil
 }
 
 // parseColumnTargets parses an INSERT column list "(target, ...)" where each
@@ -327,7 +435,15 @@ func (p *parser) parseExprTargets() ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Deparse(e))
+		target := Deparse(e)
+		if isName(&p.toks[p.pos]) { // operator class
+			class, err := p.parseQualified()
+			if err != nil {
+				return nil, err
+			}
+			target += " " + Deparse(class)
+		}
+		out = append(out, target)
 		if !p.acceptType(TokenComma) {
 			break
 		}
@@ -336,26 +452,4 @@ func (p *parser) parseExprTargets() ([]string, error) {
 		return nil, err
 	}
 	return out, nil
-}
-
-// parseTableName parses an optionally schema-qualified table name with alias.
-func (p *parser) parseTableName() (*TableName, error) {
-	name, err := p.parseIdent("table name")
-	if err != nil {
-		return nil, err
-	}
-	tn := &TableName{Name: name}
-	if p.acceptType(TokenDot) {
-		tn.Schema = name
-		tn.Name, err = p.parseIdent("table name")
-		if err != nil {
-			return nil, err
-		}
-	}
-	if alias, ok, err := p.parseTableAlias(); err != nil {
-		return nil, err
-	} else if ok {
-		tn.Alias = alias
-	}
-	return tn, nil
 }

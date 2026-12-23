@@ -32,6 +32,14 @@ func FuzzParse(f *testing.F) {
 		"SELECT - - - - 1", "SELECT + + + 1", "SELECT ~ ~ ~ 1",
 		"SELECT ARRAY[[[[1]]]]",
 		"SELECT '''", "SELECT $tag$", "/* unclosed",
+		`SELECT '&', U&'\0061' UESCAPE '!', E'\'', B'1', X'F', 0x1F, 1_0`,
+		"SELECT trim(BOTH 'x' FROM a), substring(a FROM 1 FOR 2), a::interval day to second(3)[]",
+		"SELECT json_object('a': 1 NULL ON NULL), json_value(a, '$' DEFAULT 1 ON EMPTY)",
+		"SELECT * FROM json_table(a, '$' COLUMNS (b int PATH '$', NESTED '$' COLUMNS (c FOR ORDINALITY)))",
+		"SELECT xmlelement(NAME a, xmlattributes(b AS c)), xmlroot(a, VERSION '1', STANDALONE YES)",
+		"SELECT * FROM ROWS FROM (f(1), g(2)) WITH ORDINALITY, ONLY t TABLESAMPLE s (1) REPEATABLE (2)",
+		"SELECT * FROM (a JOIN b USING (c) AS k) AS j (x)",
+		"UPDATE ONLY t SET (a, b) = ROW(1, DEFAULT) RETURNING WITH (OLD AS o) o.a",
 		"SELECT 1 UNION SELECT 2 INTERSECT SELECT 3 EXCEPT SELECT 4",
 	}
 	for _, s := range seeds {

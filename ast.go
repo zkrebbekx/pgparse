@@ -38,8 +38,13 @@ type SelectStmt struct {
 	// fields above describe Left's leading SELECT only when Left is nil.
 	SetOp  SetOpKind
 	SetAll bool // UNION ALL vs UNION
-	Left   *SelectStmt
-	Right  *SelectStmt
+
+	GroupDistinct bool     // GROUP BY DISTINCT: without duplicate grouping sets
+	WithTies      bool     // Limit comes from FETCH FIRST ... WITH TIES
+	IntoKind      IntoKind // the kind of table that INTO makes
+
+	Left  *SelectStmt
+	Right *SelectStmt
 
 	// Values holds the rows of a VALUES query (VALUES (1,2),(3,4)). When set,
 	// this SelectStmt is a values list and the projection/FROM fields are empty.
@@ -51,6 +56,16 @@ type SelectStmt struct {
 	// Into holds the target of SELECT ... INTO table.
 	Into *TableName
 }
+
+// IntoKind is the kind of table that SELECT ... INTO makes.
+type IntoKind uint8
+
+// The kinds of INTO table.
+const (
+	IntoPermanent IntoKind = iota
+	IntoTemporary          // INTO TEMPORARY t
+	IntoUnlogged           // INTO UNLOGGED t
+)
 
 // LockClause is a row-level locking clause: FOR UPDATE/SHARE [OF t,...]
 // [NOWAIT|SKIP LOCKED].
@@ -78,6 +93,9 @@ type CTE struct {
 	Recursive bool
 	Stmt      Stmt
 	Aux       string // verbatim SEARCH/CYCLE clause text, preserved but not modelled
+
+	// Materialized is the hint "MATERIALIZED" or "NOT MATERIALIZED", or "".
+	Materialized string
 }
 
 // SelectItem is one entry in a projection list.
@@ -97,6 +115,16 @@ type InsertStmt struct {
 	DefaultValues bool        // INSERT INTO t DEFAULT VALUES
 	OnConflict    *OnConflict
 	Returning     []SelectItem
+
+	Overriding       string // "USER" or "SYSTEM" for OVERRIDING ... VALUE, or ""
+	ReturningAliases ReturningAliases
+}
+
+// ReturningAliases holds the names that RETURNING WITH (OLD AS o, NEW AS n)
+// gives to the old and the new row. A name is "" when the clause does not set it.
+type ReturningAliases struct {
+	Old string
+	New string
 }
 
 // OnConflict models an ON CONFLICT clause.
@@ -117,6 +145,8 @@ type UpdateStmt struct {
 	From      []TableExpr
 	Where     Expr
 	Returning []SelectItem
+
+	ReturningAliases ReturningAliases
 }
 
 // Assignment is one SET target. The common form is a single column = value
@@ -138,6 +168,8 @@ type DeleteStmt struct {
 	Using     []TableExpr
 	Where     Expr
 	Returning []SelectItem
+
+	ReturningAliases ReturningAliases
 }
 
 func (*SelectStmt) node() {}
@@ -165,6 +197,18 @@ type TableName struct {
 	Name          string
 	Alias         string
 	ColumnAliases []string // t AS x (c1, c2) column-alias list
+
+	Catalog string       // the database in db.schema.table, or ""
+	Only    bool         // ONLY t: without the tables that inherit from t
+	Sample  *TableSample // TABLESAMPLE clause, nil when absent
+}
+
+// TableSample is TABLESAMPLE Method (Args) [REPEATABLE (Seed)].
+type TableSample struct {
+	Schema string // schema of the method, or ""
+	Method string // "bernoulli", "system" or the name of an extension method
+	Args   []Expr
+	Seed   Expr // REPEATABLE seed, nil when absent
 }
 
 // SubqueryTable is a parenthesised subquery used in FROM.
@@ -184,6 +228,10 @@ type JoinExpr struct {
 	On      Expr     // ON predicate
 	Using   []string // USING (cols)
 	Alias   string   // join alias: ... USING (c) AS x, or (a JOIN b) AS x
+
+	Paren      bool     // written in parentheses; Alias is then that of (a JOIN b)
+	Columns    []string // (a JOIN b) AS x (c1, c2) column-alias list
+	UsingAlias string   // the USING alias of a join with Paren
 }
 
 // FuncTable is a set-returning function used as a FROM item, e.g.
@@ -195,6 +243,9 @@ type FuncTable struct {
 	Alias       string
 	Columns     []string // column (or column-definition) names
 	ColumnsText string   // verbatim column/definition list incl. types, for faithful deparse
+
+	// RowsFrom holds the functions of ROWS FROM (f(), g()). Func is then nil.
+	RowsFrom []*FuncTable
 }
 
 // JoinKind enumerates join flavours.
@@ -287,6 +338,10 @@ func (*WindowDef) node() {}
 // ColumnRef is a (optionally qualified) column reference: a, t.a, s.t.a.
 type ColumnRef struct {
 	Parts []string // 1..3 identifiers
+
+	// Quoted is true for a column with the name of an SQL value function, such
+	// as "user". Without quotes, user calls the function.
+	Quoted bool
 }
 
 // Star is a bare * in an expression position.
@@ -296,7 +351,19 @@ type Star struct{}
 type Literal struct {
 	Kind LiteralKind
 	Val  string // raw source text (quotes stripped for strings)
+	Form StringForm
 }
+
+// StringForm is the source form of a string literal.
+type StringForm uint8
+
+// The string forms.
+const (
+	StringPlain  StringForm = iota // 'text', $$text$$ or U&'text', decoded
+	StringEscape                   // E'text'; Val keeps the backslash escapes
+	StringBit                      // B'0101'
+	StringHex                      // X'1F'
+)
 
 // LiteralKind classifies a Literal.
 type LiteralKind uint8
@@ -308,6 +375,7 @@ const (
 	LitInt
 	LitFloat
 	LitString
+	LitDefault // DEFAULT in place of a value in INSERT or UPDATE
 )
 
 // Param is a positional parameter placeholder ($1).
@@ -334,10 +402,23 @@ type FuncCall struct {
 	Args        []Expr
 	Distinct    bool
 	Star        bool        // count(*)
+	Variadic    bool        // VARIADIC marks the last argument
+	Quoted      bool        // "substring"(...): the quoted name of an SQL function with its own syntax
 	OrderBy     []OrderItem // aggregate ORDER BY: array_agg(x ORDER BY y)
 	Filter      Expr        // FILTER (WHERE ...)
 	WithinGroup []OrderItem // WITHIN GROUP (ORDER BY ...)
 	Over        *WindowDef
+
+	// Keywords holds the words around the arguments of an SQL function that has
+	// keywords in its argument list, such as substring(s FROM 2 FOR 3), and the
+	// SQL/JSON and XML functions. Keywords[i] is the text before Args[i], and an
+	// element after the last argument is the text that ends the list. An empty
+	// text before an argument other than the first is a comma. Keywords is nil
+	// for an ordinary call.
+	Keywords []string
+
+	// Subquery is the query of JSON_ARRAY(SELECT ...).
+	Subquery *SelectStmt
 }
 
 // CaseExpr is a CASE expression.
@@ -357,6 +438,9 @@ type CaseWhen struct {
 type CastExpr struct {
 	Expr Expr
 	Type string
+
+	// Prefix is true for a typed literal: date '2020-01-01'.
+	Prefix bool
 }
 
 // InExpr is "Expr IN (list)" or "Expr IN (subquery)".
@@ -373,6 +457,8 @@ type BetweenExpr struct {
 	Not  bool
 	Low  Expr
 	High Expr
+
+	Symmetric bool // BETWEEN SYMMETRIC
 }
 
 // IsExpr is "Expr IS [NOT] NULL/TRUE/FALSE".
@@ -383,12 +469,14 @@ type IsExpr struct {
 	Bool bool        // value when Kind == LitBool
 }
 
-// LikeExpr is "Expr [NOT] LIKE/ILIKE Pattern".
+// LikeExpr is "Expr [NOT] LIKE/ILIKE/SIMILAR TO Pattern [ESCAPE Escape]".
 type LikeExpr struct {
 	Expr    Expr
 	Pattern Expr
 	Not     bool
 	ILike   bool
+	Similar bool // SIMILAR TO
+	Escape  Expr // ESCAPE character, nil when absent
 }
 
 // SubqueryExpr wraps a parenthesised scalar subquery.
@@ -458,6 +546,25 @@ type FieldExpr struct {
 
 func (*FieldExpr) node() {}
 func (*FieldExpr) expr() {}
+
+// PostfixExpr is "Operand Op" for a test or an operator with no right operand:
+// IS [NOT] UNKNOWN, IS [NOT] DOCUMENT, IS [NOT] [form] NORMALIZED, IS [NOT] JSON
+// with its options, and AT LOCAL. Op is in upper case, with one space between
+// words.
+type PostfixExpr struct {
+	Operand Expr
+	Op      string
+}
+
+func (*PostfixExpr) node() {}
+func (*PostfixExpr) expr() {}
+
+// CurrentOfExpr is the condition of UPDATE or DELETE ... WHERE CURRENT OF
+// cursor.
+type CurrentOfExpr struct{ Cursor string }
+
+func (*CurrentOfExpr) node() {}
+func (*CurrentOfExpr) expr() {}
 
 func (*ColumnRef) node()      {}
 func (*Star) node()           {}
