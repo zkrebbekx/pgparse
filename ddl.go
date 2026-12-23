@@ -1,7 +1,5 @@
 package pgparse
 
-import "strings"
-
 // ---------------------------------------------------------------------------
 // Word helpers
 //
@@ -13,7 +11,7 @@ import "strings"
 
 func (p *parser) isWord(s string) bool {
 	t := &p.toks[p.pos]
-	return (t.Type == TokenIdent || t.Type == TokenKeyword) && wordEqual(t.Val, s)
+	return (t.Type == TokenIdent || t.Type == TokenKeyword) && wordEqual(p.text(t), s)
 }
 
 // wordEqual reports whether v is the lowercase ASCII word, in any letter case.
@@ -22,15 +20,19 @@ func wordEqual(v, word string) bool {
 		return false
 	}
 	for i := range len(v) {
-		c := v[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		if c != word[i] {
+		if lowerByte(v[i]) != word[i] {
 			return false
 		}
 	}
 	return true
+}
+
+// lowerByte returns c in lower case when it is an ASCII letter.
+func lowerByte(c byte) byte {
+	if c >= 'A' && c <= 'Z' {
+		c += 'a' - 'A'
+	}
+	return c
 }
 
 func (p *parser) acceptWord(s string) bool {
@@ -48,11 +50,19 @@ func (p *parser) expectWord(s string) error {
 	return nil
 }
 
-func isUtilityStart(t Token) bool {
+func (p *parser) isUtilityStart(t token) bool {
 	if t.Type != TokenIdent && t.Type != TokenKeyword {
 		return false
 	}
-	_, ok := utilityClass(strings.ToLower(t.Val))
+	var buf [16]byte // Longer than each word that starts a utility statement.
+	word := p.text(&t)
+	if len(word) > len(buf) {
+		return false
+	}
+	for i := range len(word) {
+		buf[i] = lowerByte(word[i])
+	}
+	_, ok := utilityClass(string(buf[:len(word)]))
 	return ok
 }
 
@@ -110,8 +120,10 @@ func (p *parser) parseCreate() (Stmt, error) {
 // the statement as a RawStmt. This best-effort fallback applies only to DDL —
 // DML and query parsing report errors normally.
 func (p *parser) ddlOrRaw(parse func() (Stmt, error)) (Stmt, error) {
-	start, depth := p.stmtStart, p.depth
+	start, depth, quiet := p.stmtStart, p.depth, p.quiet
+	p.quiet = true
 	stmt, err := parse()
+	p.quiet = quiet
 	// Fall back when the structured parse failed, or succeeded but left trailing
 	// tokens before the statement boundary (an unmodelled tail such as INHERITS,
 	// WITH (...) storage options, TABLESPACE, or PARTITION BY).
@@ -396,7 +408,7 @@ func (p *parser) parseCreateIndex(unique bool) (Stmt, error) {
 	idx := &CreateIndexStmt{Unique: unique, IfNotExists: ine, Concurrently: concurrently}
 	// Optional index name before ON.
 	if p.tokType() == TokenIdent {
-		idx.Name = identText(p.advance())
+		idx.Name = p.identText(p.advance())
 	}
 	if !p.acceptKw(kwOn) {
 		return nil, p.errf(p.cur(), "expected ON in CREATE INDEX")

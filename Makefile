@@ -16,7 +16,7 @@ compare:
 	cd comparison && go test -run='TestReport|TestCompleteness|TestRegressCompleteness|TestTreeEquality' -v
 
 # The breadth and tree-equality tests over every .sql file in the PostgreSQL 18
-# source, about 61,000 valid statements. Needs the network for the first run.
+# source, about 69,000 valid statements. Needs the network for the first run.
 PG_COMMIT = 67af2a4ffea4363be24f9eaf895fffb98c306ce2
 PG_SOURCE ?= $(CURDIR)/comparison/.pgsource
 fullcorpus: $(PG_SOURCE)/$(PG_COMMIT)

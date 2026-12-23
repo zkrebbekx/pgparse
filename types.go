@@ -11,7 +11,7 @@ func (p *parser) parseTypeName() (string, error) {
 		return "", p.errf(t, "expected a type name")
 	}
 	p.advance()
-	name := typeWord(&t)
+	name := p.typeWord(&t)
 	if !p.typeContinues(&t) {
 		return name, nil
 	}
@@ -19,7 +19,7 @@ func (p *parser) parseTypeName() (string, error) {
 	if name == "setof" && isName(&p.toks[p.pos]) {
 		b.WriteString("setof ")
 		t = p.advance()
-		name = typeWord(&t)
+		name = p.typeWord(&t)
 	}
 	b.WriteString(name)
 	if err := p.parseTypeTail(&b, name); err != nil {
@@ -30,26 +30,26 @@ func (p *parser) parseTypeName() (string, error) {
 }
 
 // typeWord returns the text of a word in a type name.
-func typeWord(t *Token) string {
-	if t.plain || (isQuoted(t) && t.Val[0] == '"') {
-		return t.Val
+func (p *parser) typeWord(t *token) string {
+	if t.plain || (t.quoted && p.src[t.pos] == '"') {
+		return p.text(t)
 	}
-	if isQuoted(t) { // U&"name"
-		return `"` + strings.ReplaceAll(identText(*t), `"`, `""`) + `"`
+	if t.quoted { // U&"name"
+		return `"` + strings.ReplaceAll(p.identText(*t), `"`, `""`) + `"`
 	}
-	return strings.ToLower(t.Val)
+	return strings.ToLower(p.text(t))
 }
 
 // typeContinues reports whether the token after the first word t of a type name
 // can belong to the type.
-func (p *parser) typeContinues(t *Token) bool {
+func (p *parser) typeContinues(t *token) bool {
 	switch next := &p.toks[p.pos]; next.Type {
 	case TokenLParen, TokenLBracket, TokenDot, TokenPercent:
 		return true
 	case TokenIdent:
-		return !isQuoted(t)
+		return !t.quoted
 	case TokenKeyword:
-		return next.kw == kwArray || next.kw == kwWith || wordEqual(t.Val, "setof")
+		return next.kw == kwArray || next.kw == kwWith || wordEqual(p.text(t), "setof")
 	}
 	return false
 }
@@ -64,7 +64,7 @@ func (p *parser) parseTypeTail(b *strings.Builder, name string) error {
 				return p.errf(t, "expected a type name")
 			}
 			p.advance()
-			b.WriteString("." + typeWord(&t))
+			b.WriteString("." + p.typeWord(&t))
 		}
 		if p.tokType() == TokenPercent && p.isWordAt(1, "type") {
 			p.advance()
@@ -162,10 +162,10 @@ const fieldSecond = "second"
 // fieldAt returns the interval field n tokens ahead and its rank.
 func (p *parser) fieldAt(n int) (word string, rank int) {
 	t := &p.toks[min(p.pos+n, len(p.toks)-1)]
-	if t.Type != TokenIdent || len(t.Val) > len(fieldSecond) {
+	if t.Type != TokenIdent || len(p.text(t)) > len(fieldSecond) {
 		return "", 0
 	}
-	word = typeWord(t)
+	word = p.typeWord(t)
 	return word, intervalField(word)
 }
 
@@ -209,7 +209,7 @@ func (p *parser) parseTypeModifiers(b *strings.Builder) error {
 		t := p.cur()
 		switch t.Type {
 		case TokenNumber, TokenIdent, TokenKeyword, TokenString:
-			b.WriteString(t.Val)
+			b.WriteString(p.text(&t))
 		default:
 			return p.errf(t, "expected a type modifier")
 		}
@@ -248,7 +248,8 @@ func (p *parser) parseArrayBound(b *strings.Builder) bool {
 		return true
 	case p.peek().Type == TokenNumber && p.toks[min(p.pos+2, len(p.toks)-1)].Type == TokenRBracket:
 		p.advance()
-		b.WriteString("[" + p.advance().Val + "]")
+		b.WriteString("[" + p.curText() + "]")
+		p.advance()
 		p.advance()
 		return true
 	}
@@ -278,7 +279,7 @@ func (p *parser) parseTypedLiteral(start int) (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &CastExpr{Expr: p.stringLiteral(s.Val), Type: typ, Prefix: true}, nil
+	return &CastExpr{Expr: p.stringLiteral(p.text(&s)), Type: typ, Prefix: true}, nil
 }
 
 // parseInterval parses INTERVAL 'text' [fields] or INTERVAL(p) 'text'. Without a
@@ -292,10 +293,12 @@ func (p *parser) parseInterval() (Expr, error) {
 		return p.parseNameOrCall()
 	}
 	p.advance()
-	lit := p.stringLiteral(p.advance().Val)
+	lit := p.stringLiteral(p.curText())
+	p.advance()
 	typ := typeInterval
 	if _, rank := p.fieldAt(0); rank != 0 {
 		var b strings.Builder
+		b.Grow(len("interval minute to second(6)"))
 		b.WriteString(typ)
 		if err := p.parseIntervalFields(&b); err != nil {
 			return nil, err

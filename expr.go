@@ -104,7 +104,7 @@ func (p *parser) infixPrec() prec {
 	case TokenKeyword:
 		return p.keywordPrec(t.kw)
 	case TokenIdent:
-		return p.wordPrec(t.Val)
+		return p.wordPrec(p.text(t))
 	case TokenEq, TokenNeq, TokenLt, TokenLte, TokenGt, TokenGte:
 		return precCmp
 	case TokenOp, TokenConcat:
@@ -197,9 +197,9 @@ func (p *parser) parseInfix(left Expr, level prec) (Expr, error) {
 			}
 			return p.parseOperand(op, left, level)
 		}
-		op = p.toks[p.pos].Val
+		op = p.curText()
 	case precAdd, precMul, precPow:
-		op = p.toks[p.pos].Val
+		op = p.curText()
 	case precNone, precNot, precUnary:
 		// infixPrec does not return these levels.
 	}
@@ -226,7 +226,7 @@ func (p *parser) parseOperatorName() (string, error) {
 	p.advance() // OPERATOR
 	p.advance() // (
 	for isName(&p.toks[p.pos]) {
-		b.WriteString(quoteIdent(identText(p.advance())))
+		b.WriteString(quoteIdent(p.identText(p.advance())))
 		b.WriteByte('.')
 		if _, err := p.expectType(TokenDot, "'.' in OPERATOR()"); err != nil {
 			return "", err
@@ -237,7 +237,7 @@ func (p *parser) parseOperatorName() (string, error) {
 		return "", p.errf(t, "expected an operator in OPERATOR()")
 	}
 	p.advance()
-	b.WriteString(t.Val)
+	b.WriteString(p.text(&t))
 	b.WriteByte(')')
 	_, err := p.expectType(TokenRParen, "')' after OPERATOR(")
 	return b.String(), err
@@ -549,14 +549,76 @@ func (p *parser) parseAnyAll(op string, left Expr) (Expr, error) {
 	return &AnyAllExpr{Op: op, Any: isAny, Left: left, Right: right}, nil
 }
 
+// parseSimple parses an operand that is only a number or a column, a or t.a, in
+// lower case. These are most operands, and this function gives the same result
+// as parsePostfix with much less work. It returns nil, and consumes nothing, for
+// any other operand.
+func (p *parser) parseSimple(t *token) Expr {
+	if p.nodes >= MaxNodes {
+		return nil // parsePostfix returns the error.
+	}
+	// Each token here is followed by another, because the last one is TokenEOF.
+	if t.Type == TokenNumber {
+		if !p.endsOperand(p.pos + 1) {
+			return nil
+		}
+		p.nodes++
+		p.pos++
+		raw := p.text(t)
+		return p.newLiteral(numberKind(raw), raw)
+	}
+	if !t.plain {
+		return nil
+	}
+	if p.endsOperand(p.pos + 1) {
+		p.nodes++
+		p.pos++
+		c := p.slabs.cols.take()
+		c.Parts = p.slabs.names.takeN(1)
+		c.Parts[0] = p.text(t)
+		return c
+	}
+	if p.toks[p.pos+1].Type != TokenDot {
+		return nil
+	}
+	name := &p.toks[p.pos+2]
+	if name.Type != TokenIdent || !name.plain || !p.endsOperand(p.pos+3) {
+		return nil
+	}
+	p.nodes++
+	p.pos += 3
+	c := p.slabs.cols.take()
+	c.Parts = p.slabs.names.takeN(2)
+	c.Parts[0], c.Parts[1] = p.text(t), p.text(name)
+	return c
+}
+
+// endsOperand reports whether the token at i cannot continue the operand before
+// it, so that the operand is complete.
+func (p *parser) endsOperand(i int) bool {
+	const enders = 1<<TokenEOF | 1<<TokenKeyword | 1<<TokenComma | 1<<TokenSemicolon |
+		1<<TokenRParen | 1<<TokenRBracket | 1<<TokenColon | 1<<TokenStar | 1<<TokenPlus |
+		1<<TokenMinus | 1<<TokenSlash | 1<<TokenPercent | 1<<TokenCaret | 1<<TokenEq |
+		1<<TokenNeq | 1<<TokenLt | 1<<TokenLte | 1<<TokenGt | 1<<TokenGte |
+		1<<TokenConcat | 1<<TokenOp
+	t := &p.toks[i]
+	// WITH can continue a type name: time with time zone '10:00'.
+	return enders>>t.Type&1 != 0 && t.kw != kwWith
+}
+
 func (p *parser) parseUnary() (Expr, error) {
 	t := &p.toks[p.pos]
 	switch t.Type {
 	case TokenMinus, TokenPlus, TokenOp, TokenConcat:
+	case TokenIdent, TokenNumber:
+		if e := p.parseSimple(t); e != nil {
+			return e, nil
+		}
+		return p.parsePostfix()
 	default:
 		return p.parsePostfix()
 	}
-	op := t.Val
+	op := p.text(t)
 	p.advance()
 	// Prefix operators recurse; guard the depth so a run of "- - - …" / "~ ~ ~ …"
 	// cannot overflow the stack (an unrecoverable crash).
@@ -648,10 +710,11 @@ func (p *parser) parseCollationName() (string, error) {
 	}
 	p.advance()
 	var name strings.Builder
-	name.WriteString(t.Val)
+	name.WriteString(p.text(&t))
 	for p.tokType() == TokenDot {
 		p.advance()
-		name.WriteString("." + p.advance().Val)
+		name.WriteString("." + p.curText())
+		p.advance()
 	}
 	return name.String(), nil
 }
@@ -695,13 +758,13 @@ func (p *parser) parsePrimary() (Expr, error) {
 	switch t.Type {
 	case TokenNumber:
 		p.advance()
-		return p.newLiteral(numberKind(t.Val), t.Val), nil
+		return p.newLiteral(numberKind(p.text(&t)), p.text(&t)), nil
 	case TokenString:
 		p.advance()
-		return p.stringLiteral(t.Val), nil
+		return p.stringLiteral(p.text(&t)), nil
 	case TokenParam:
 		p.advance()
-		n, _ := strconv.Atoi(t.Val[1:])
+		n, _ := strconv.Atoi(p.src[t.pos+1 : t.end])
 		return &Param{Num: n}, nil
 	case TokenStar:
 		p.advance()
@@ -752,7 +815,7 @@ func (p *parser) isSelectStart() bool {
 	case kwValues:
 		return p.peek().Type == TokenLParen
 	case kwNone:
-		return t.Type == TokenIdent && wordEqual(t.Val, wordTable)
+		return t.Type == TokenIdent && wordEqual(p.text(t), wordTable)
 	}
 	return false
 }
@@ -792,12 +855,12 @@ func (p *parser) queryContinues() bool {
 	case kwUnion, kwIntersect, kwExcept, kwOrder, kwLimit, kwOffset:
 		return true
 	case kwNone:
-		return t.Type == TokenIdent && (wordEqual(t.Val, wordFetch) || wordEqual(t.Val, "for"))
+		return t.Type == TokenIdent && (wordEqual(p.text(t), wordFetch) || wordEqual(p.text(t), "for"))
 	}
 	return false
 }
 
-func (p *parser) parseKeywordPrimary(t Token) (Expr, error) {
+func (p *parser) parseKeywordPrimary(t token) (Expr, error) {
 	switch t.kw {
 	case kwNull:
 		p.advance()
@@ -833,7 +896,7 @@ func (p *parser) parseKeywordPrimary(t Token) (Expr, error) {
 	if nameKeyword(t.kw) || (funcKeyword(t.kw) && p.peek().Type == TokenLParen) {
 		return p.parseNameOrCall()
 	}
-	return nil, p.errf(t, "unexpected keyword %q in expression", t.Val)
+	return nil, p.errf(t, "unexpected keyword %q in expression", p.text(&t))
 }
 
 // parseCase parses both simple and searched CASE expressions.
@@ -905,7 +968,7 @@ func (p *parser) parseNameOrCall() (Expr, error) {
 	var buf [4]string
 	start := p.pos
 	first := p.advance()
-	parts := append(buf[:0], identText(first))
+	parts := append(buf[:0], p.identText(first))
 	for p.tokType() == TokenDot {
 		p.advance()
 		if p.tokType() == TokenStar {
@@ -922,7 +985,7 @@ func (p *parser) parseNameOrCall() (Expr, error) {
 	case TokenString: // date '1998-12-01'
 		return p.parseTypedLiteral(start)
 	case TokenIdent, TokenKeyword: // timestamp with time zone '1998-12-01'
-		if len(parts) == 1 && p.typedLiteralAhead(parts[0]) && !isQuoted(&first) {
+		if len(parts) == 1 && p.typedLiteralAhead(parts[0]) && !first.quoted {
 			return p.parseTypedLiteral(start)
 		}
 		if parts[0] == "collation" && p.isWord("for") && p.peek().Type == TokenLParen {
@@ -932,7 +995,7 @@ func (p *parser) parseNameOrCall() (Expr, error) {
 		return p.parseCall(start, parts)
 	}
 	c := p.newColumnRef(parts)
-	c.Quoted = len(parts) == 1 && isQuoted(&first) && valueFunc(parts[0])
+	c.Quoted = len(parts) == 1 && first.quoted && valueFunc(parts[0])
 	return c, nil
 }
 
@@ -956,7 +1019,7 @@ func (p *parser) parseCollationFor() (Expr, error) {
 // start at the token start, or a construct that looks like a call: a typed
 // literal, OPERATOR(op) before an operand, or COLLATION FOR (expr).
 func (p *parser) parseCall(start int, parts []string) (Expr, error) {
-	if len(parts) == 1 && parts[0] == wordOperator && !isQuoted(&p.toks[start]) {
+	if len(parts) == 1 && parts[0] == wordOperator && !p.toks[start].quoted {
 		return p.parseOperatorPrefix(start)
 	}
 	e, err := p.parseCallTail(parts)
@@ -967,7 +1030,7 @@ func (p *parser) parseCall(start int, parts []string) (Expr, error) {
 	if p.tokType() == TokenString || (len(parts) == 1 && len(e.Args) == 1 && p.typedLiteralAhead(parts[0])) {
 		return p.parseTypedLiteral(start)
 	}
-	e.Quoted = isQuoted(&p.toks[start]) && len(parts) == 1 && syntaxFunc(parts[0])
+	e.Quoted = p.toks[start].quoted && len(parts) == 1 && syntaxFunc(parts[0])
 	return e, nil
 }
 
@@ -1001,7 +1064,7 @@ func (p *parser) parseCallTail(parts []string) (*FuncCall, error) {
 	default:
 		return nil, p.errf(p.cur(), "function name has too many qualifiers")
 	}
-	quoted := isQuoted(&p.toks[p.pos-1])
+	quoted := p.toks[p.pos-1].quoted
 	p.advance() // (
 	err := p.parseCallArgs(fc, quoted)
 	if err != nil {
@@ -1012,7 +1075,7 @@ func (p *parser) parseCallTail(parts []string) (*FuncCall, error) {
 		return nil, err
 	}
 	// WITHIN GROUP (ORDER BY ...) for ordered-set aggregates.
-	if identIs(p.cur(), "within") {
+	if p.isIdent("within") {
 		p.advance()
 		fc.WithinGroup, err = p.parseWithinGroup()
 		if err != nil {
@@ -1020,7 +1083,7 @@ func (p *parser) parseCallTail(parts []string) (*FuncCall, error) {
 		}
 	}
 	// FILTER (WHERE predicate).
-	if identIs(p.cur(), "filter") {
+	if p.isIdent("filter") {
 		p.advance()
 		fc.Filter, err = p.parseFilter()
 		if err != nil {
@@ -1093,12 +1156,13 @@ func (p *parser) parseCallOrder(fc *FuncCall) error {
 // name := value, becomes a BinaryExpr with the name as a ColumnRef on the left.
 func (p *parser) parseCallArg() (Expr, error) {
 	next := p.peek()
-	named := next.Type == TokenAssign || (next.Type == TokenOp && next.Val == "=>")
+	named := next.Type == TokenAssign || (next.Type == TokenOp && p.text(next) == "=>")
 	if !named || (p.tokType() != TokenIdent && p.tokType() != TokenKeyword) {
 		return p.parseExpr()
 	}
-	name := p.newColumnRef([]string{identText(p.advance())})
-	op := p.advance().Val
+	name := p.newColumnRef([]string{p.identText(p.advance())})
+	op := p.curText()
+	p.advance()
 	value, err := p.parseExpr()
 	if err != nil {
 		return nil, err
@@ -1154,15 +1218,15 @@ func (p *parser) parseFilter() (Expr, error) {
 func (p *parser) parseWindowSpec() (*WindowDef, error) {
 	// OVER window_name — a reference to a named WINDOW definition.
 	if isName(&p.toks[p.pos]) {
-		return &WindowDef{Ref: identText(p.advance())}, nil
+		return &WindowDef{Ref: p.identText(p.advance())}, nil
 	}
 	if _, err := p.expectType(TokenLParen, "'(' or window name after OVER"); err != nil {
 		return nil, err
 	}
 	w := &WindowDef{}
 	// Optional base window name: OVER (w ORDER BY ...).
-	if _, isFrame := frameMode(p.cur()); p.tokType() == TokenIdent && !isFrame {
-		w.Ref = identText(p.advance())
+	if _, isFrame := p.frameMode(p.cur()); p.tokType() == TokenIdent && !isFrame {
+		w.Ref = p.identText(p.advance())
 	}
 	if p.isKw(kwPartition) {
 		p.advance()
@@ -1187,7 +1251,7 @@ func (p *parser) parseWindowSpec() (*WindowDef, error) {
 		w.OrderBy = ord
 	}
 	// Optional frame clause: ROWS|RANGE|GROUPS ...
-	if mode, ok := frameMode(p.cur()); ok {
+	if mode, ok := p.frameMode(p.cur()); ok {
 		p.advance()
 		frame, err := p.parseFrame(mode)
 		if err != nil {
@@ -1203,11 +1267,11 @@ func (p *parser) parseWindowSpec() (*WindowDef, error) {
 
 // frameMode reports whether t introduces a frame clause (ROWS/RANGE/GROUPS),
 // which are non-reserved words matched by text.
-func frameMode(t Token) (string, bool) {
+func (p *parser) frameMode(t token) (string, bool) {
 	if t.Type != TokenIdent {
 		return "", false
 	}
-	switch strings.ToLower(t.Val) {
+	switch strings.ToLower(p.text(&t)) {
 	case "rows":
 		return "ROWS", true
 	case "range":
@@ -1249,22 +1313,22 @@ func (p *parser) parseFrame(mode string) (*WindowFrame, error) {
 		return nil, err
 	}
 	// Optional EXCLUDE clause — preserved verbatim so deparse stays faithful.
-	if identIs(p.cur(), "exclude") {
-		start := p.cur().Pos
+	if p.isIdent("exclude") {
+		start := p.cur().pos
 		p.advance()
 		switch {
-		case identIs(p.cur(), "current"):
+		case p.isIdent("current"):
 			p.advance()
-			if identIs(p.cur(), "row") {
+			if p.isIdent("row") {
 				p.advance()
 			}
-		case identIs(p.cur(), "no"):
+		case p.isIdent("no"):
 			p.advance()
 			p.acceptWord("others")
-		case identIs(p.cur(), "ties"), identIs(p.cur(), "others"), p.isKw(kwGroup):
+		case p.isIdent("ties"), p.isIdent("others"), p.isKw(kwGroup):
 			p.advance()
 		}
-		f.Exclude = strings.TrimSpace(p.src[start:p.cur().Pos])
+		f.Exclude = strings.TrimSpace(p.src[start:p.cur().pos])
 	}
 	return f, nil
 }
@@ -1286,11 +1350,11 @@ func (p *parser) parseFrameBound() (FrameBound, error) {
 	if err != nil {
 		return FrameBound{}, err
 	}
-	if identIs(p.cur(), "preceding") {
+	if p.isIdent("preceding") {
 		p.advance()
 		return FrameBound{Kind: FramePreceding, Offset: off}, nil
 	}
-	if identIs(p.cur(), "following") {
+	if p.isIdent("following") {
 		p.advance()
 		return FrameBound{Kind: FrameFollowing, Offset: off}, nil
 	}

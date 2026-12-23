@@ -80,7 +80,7 @@ func (a *callArgs) jsonValue() error {
 func (a *callArgs) keyWord() bool {
 	switch next := a.p.peek(); next.Type {
 	case TokenIdent:
-		return !wordEqual(next.Val, "value") && !wordEqual(next.Val, "format")
+		return !wordEqual(a.p.text(next), "value") && !wordEqual(a.p.text(next), "format")
 	case TokenString, TokenNumber, TokenParam, TokenLParen:
 		return true
 	}

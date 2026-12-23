@@ -153,7 +153,7 @@ func (a *callArgs) acceptComma() bool {
 func (a *callArgs) punct(tt TokenType, what string) error {
 	t, err := a.p.expectType(tt, what)
 	if err == nil {
-		a.add(t.Val)
+		a.add(a.p.text(&t))
 	}
 	return err
 }
@@ -250,9 +250,9 @@ func (a *callArgs) extract() error {
 	var name string
 	switch field.Type {
 	case TokenIdent, TokenKeyword:
-		name = identText(field)
+		name = a.p.identText(field)
 	case TokenString:
-		name = unquoteString(field.Val)
+		name = unquoteString(a.p.text(&field))
 	default:
 		return a.p.errf(field, "expected field name in extract()")
 	}
@@ -313,7 +313,7 @@ func (d *deparser) keywordArgs(f *FuncCall) {
 			d.ws(text + " ")
 		case text == "" || text[0] == ',':
 			d.ws("," + strings.TrimPrefix(text, ","))
-			d.ws(" ")
+			d.char(' ')
 		default:
 			d.ws(" " + text + " ")
 		}
@@ -326,7 +326,7 @@ func (d *deparser) keywordArgs(f *FuncCall) {
 	d.callOrder(f)
 	if len(f.Keywords) > len(f.Args) {
 		if len(f.Args) > 0 || f.Subquery != nil {
-			d.ws(" ")
+			d.char(' ')
 		}
 		d.ws(f.Keywords[len(f.Args)])
 	}

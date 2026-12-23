@@ -74,20 +74,23 @@ func parseInternal(sql string) (*ParseResult, error) {
 			parserPool.Put(p)
 		}
 	}()
-	var err error
+	return p.parse(sql)
+}
+
+// parse parses sql with a parser that is new or was reset.
+func (p *parser) parse(sql string) (*ParseResult, error) {
 	p.src = sql
 	if p.toks == nil {
-		p.toks = make([]Token, 0, min(len(sql), MaxInputBytes)/4+8)
+		p.toks = make([]token, 0, min(len(sql), MaxInputBytes)/4+8)
 	}
-	p.toks, err = NewLexer(sql).tokenizeInto(p.toks[:0])
+	lex := NewLexer(sql)
+	var err error
+	p.toks, err = lex.tokenizeInto(p.toks[:0])
 	if err != nil {
 		return nil, err
 	}
-	res, err := p.parseStatements()
-	if err != nil {
-		return nil, err
-	}
-	return res, nil
+	p.slabs.expect(&lex.counts)
+	return p.parseStatements()
 }
 
 // ParseOne parses a SQL string that must contain exactly one statement and

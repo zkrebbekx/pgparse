@@ -5,21 +5,21 @@ const wordFetch = "fetch"
 
 // startsClause reports whether t is an identifier that starts a clause, and
 // therefore cannot be an alias.
-func startsClause(t *Token) bool {
+func (p *parser) startsClause(t *token) bool {
 	if t.Type != TokenIdent {
 		return false
 	}
-	switch len(t.Val) {
+	switch len(p.text(t)) {
 	case len("for"):
-		return wordEqual(t.Val, "for")
+		return wordEqual(p.text(t), "for")
 	case len(wordFetch):
-		return wordEqual(t.Val, wordFetch)
+		return wordEqual(p.text(t), wordFetch)
 	case len("window"):
-		return wordEqual(t.Val, "window")
+		return wordEqual(p.text(t), "window")
 	case len("natural"):
-		return wordEqual(t.Val, "natural")
+		return wordEqual(p.text(t), "natural")
 	case len("tablesample"):
-		return wordEqual(t.Val, "tablesample")
+		return wordEqual(p.text(t), "tablesample")
 	}
 	return false
 }
@@ -31,8 +31,8 @@ func (p *parser) parseTableAlias() (alias string, ok bool, err error) {
 		return alias, err == nil, err
 	}
 	// SET is not an alias, because it follows the table in UPDATE.
-	if t := &p.toks[p.pos]; isName(t) && t.kw != kwSet && !startsClause(t) {
-		return identText(p.advance()), true, nil
+	if t := &p.toks[p.pos]; isName(t) && t.kw != kwSet && !p.startsClause(t) {
+		return p.identText(p.advance()), true, nil
 	}
 	return "", false, nil
 }
@@ -52,7 +52,7 @@ func (p *parser) parseAliasColumns() (alias string, cols []string, err error) {
 // parseTablePrimary parses a single relation, subquery, or parenthesised join.
 func (p *parser) parseTablePrimary() (TableExpr, error) {
 	// LATERAL is reserved, but it is not a pgparse keyword.
-	lateral := identIs(p.cur(), "lateral")
+	lateral := p.isIdent("lateral")
 	if lateral {
 		p.advance()
 	}
@@ -83,11 +83,11 @@ func (p *parser) parseTablePrimary() (TableExpr, error) {
 		p.pos = start
 		return p.parseExprTable(lateral)
 	}
-	if len(parts) == 1 && valueFunc(name) && !isQuoted(&p.toks[start]) {
+	if len(parts) == 1 && valueFunc(name) && !p.toks[start].quoted {
 		p.pos = start
 		return p.parseExprTable(lateral)
 	}
-	tn := p.slabs.tables.take(p.share(16))
+	tn := p.slabs.tables.take()
 	err = p.setTableName(tn, parts)
 	if err != nil {
 		return nil, err
@@ -100,12 +100,12 @@ func (p *parser) parseTablePrimary() (TableExpr, error) {
 func (p *parser) startsSpecialTable() bool {
 	switch t := &p.toks[p.pos]; t.kw {
 	case kwNone:
-		if len(t.Val) != len("only") { // and ROWS
+		if len(p.text(t)) != len("only") { // and ROWS
 			return false
 		}
 		next := p.peek()
-		return wordEqual(t.Val, "only") && (next.Type == TokenLParen || isName(next)) ||
-			wordEqual(t.Val, "rows") && next.kw == kwFrom
+		return wordEqual(p.text(t), "only") && (next.Type == TokenLParen || isName(next)) ||
+			wordEqual(p.text(t), "rows") && next.kw == kwFrom
 	case kwCast:
 		return true
 	case kwLeft, kwRight:
@@ -262,7 +262,7 @@ func (p *parser) parseRelation(tn *TableName) (*TableName, error) {
 	if err != nil {
 		return nil, err
 	}
-	if identIs(p.cur(), "tablesample") {
+	if p.isIdent("tablesample") {
 		tn.Sample, err = p.parseTableSample()
 		if err != nil {
 			return nil, err

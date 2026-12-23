@@ -6,6 +6,33 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.6.1] — 2026-12-24
+
+The AST, the `Deparse` output and the error messages do not change.
+
+### Changed
+- **`Parse` takes 16–21% less time than v1.6.0 on most queries, and 8% less on an
+  `INSERT`.** It makes 14–40% fewer allocations. The parser reads a plain column
+  or number directly, and its tokens hold no pointers. The lexer counts the
+  tokens, and the counts set the size of the node chunks.
+- `Parse` uses 0–9% more memory for a query, because a count can be a little too
+  high.
+- **`Deparse` takes 12% less time.** `Tokenize` takes 4% less.
+- pgparse is ~12× faster than `pg_query_go` on TPC-H and ~8.6× faster on the
+  regression suite.
+
+### Fixed
+- **A long script of DDL took quadratic time.** Each statement that pgparse keeps
+  as a `RawStmt` after a failed structured parse, such as
+  `ALTER TABLE t OWNER TO x`, scanned the script from its start. A script with
+  10,000 of these statements now takes 3.4 ms, not 27.8 ms.
+- **The statement counts in the v1.6.0 notes were too low.** They left out 363 of
+  the 814 `.sql` files in the PostgreSQL 18 source. The full set has 69,231 valid
+  statements. v1.6.0 and v1.6.1 accept 69,229 of them (99.997%), and 28,806 of
+  those are a `RawStmt`. v1.5.0 accepts 67,711 (97.8%). The parser did not change.
+- The TPC-H table in the README now has the figures of this version. All speed and
+  memory tables come from new runs.
+
 ## [1.6.0] — 2026-12-24
 
 pgparse accepts 61,268 of the 61,270 valid statements in the PostgreSQL 18 source
@@ -291,7 +318,8 @@ First stable release. The public API is now covered by Semantic Versioning.
   subqueries, set operations, window functions, the scalar expression grammar,
   and an idiomatic typed AST. No cgo, no WebAssembly runtime.
 
-[Unreleased]: https://github.com/zkrebbekx/pgparse/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/zkrebbekx/pgparse/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/zkrebbekx/pgparse/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/zkrebbekx/pgparse/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/zkrebbekx/pgparse/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/zkrebbekx/pgparse/compare/v1.3.1...v1.4.0

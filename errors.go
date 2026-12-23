@@ -29,6 +29,13 @@ func newSyntaxError(src string, pos int, msg string) *SyntaxError {
 	return &SyntaxError{Pos: pos, Line: line, Col: col, Msg: msg}
 }
 
+// fallbackError replaces a SyntaxError that ddlOrRaw drops. It costs nothing to
+// make. A SyntaxError needs a scan of the whole input before it, to find its
+// line, so a script of many statements would take quadratic time.
+type fallbackError struct{}
+
+func (fallbackError) Error() string { return "pgparse: DDL that is not modelled" }
+
 // lineCol returns the 1-based line and column for a byte offset in src.
 func lineCol(src string, pos int) (line, col int) {
 	if pos < 0 {
