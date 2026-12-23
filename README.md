@@ -246,7 +246,7 @@ representative constructs, parsed by each engine. `pg_query_go` (the real
 PostgreSQL parser) is the fidelity baseline; pgparse and
 [GoSQLX](https://github.com/ajitpratap0/GoSQLX) are the pure-Go contenders.
 
-> **Versions benchmarked** (the latest releases on 2026-12-23):
+> **Versions benchmarked** (the latest releases on 2026-12-24):
 > `pg_query_go` **v18.1.0** · GoSQLX **v1.19.0** ·
 > [`go-pgquery`](https://github.com/wasilibs/go-pgquery) (wasm)
 > **2026-12-22**, on wazero v1.12.0 · pgparse — this repo. Reproduce with
@@ -272,20 +272,20 @@ it, which removes psql meta-commands and the statements that must fail.
 
 | | statements | accepted |
 |---|--:|--:|
-| **pgparse** | 61,270 | **61,268 (99.997%)** |
-| GoSQLX v1.19 | 61,270 | 56,678 (92.5%) |
+| **pgparse** | 69,231 | **69,229 (99.997%)** |
+| GoSQLX v1.19 | 69,231 | 64,068 (92.5%) |
 
 The two others repeat a name in `RETURNING WITH (OLD AS o, …, OLD AS o)`.
 PostgreSQL rejects them too, but after its parser.
 
 **"Accepted" does not always mean a full tree.** pgparse builds a typed AST for
-37,824 of these statements (62%): the queries, the DML and the core DDL. It
-recognises the other 23,444 (`SET`, `COPY`, `GRANT`, `MERGE`,
+40,423 of these statements (58%): the queries, the DML and the core DDL. It
+recognises the other 28,806 (`SET`, `COPY`, `GRANT`, `MERGE`,
 `CREATE FUNCTION`, partitioning, …) as a [`RawStmt`](ddl_ast.go): the leading
 keyword and the verbatim text. For a node tree of every statement, use
 `pg_query_go`.
 
-**The full trees lose nothing.** For each of the 37,824 statements, PostgreSQL
+**The full trees lose nothing.** For each of the 40,423 statements, PostgreSQL
 builds the same parse tree from the output of `Deparse` as from the original
 text. Three rewrites change the tree but not the meaning: `COLLATION FOR (x)`
 becomes a function call, a unary `+` disappears, and table constraints go after
@@ -297,7 +297,8 @@ accepts all of its 8,420 statements, and GoSQLX accepts 94.2%.
 
 > Versions of this page before v1.6.0 gave 99.4% for pgparse. That figure was for
 > the subset only, without one file that the test could not split. On the full
-> set, v1.5.0 accepts 97.5%.
+> set, v1.5.0 accepts 97.8%. The v1.6.0 page gave 61,270 statements. That count
+> left out 363 files, most of them extension install scripts.
 
 ### vs `pg_query_go`, in one place
 
@@ -308,11 +309,11 @@ statements that both engines accept and pgparse parses into a full AST:
 | | pgparse | pg_query_go v18.1.0 |
 |---|--:|--:|
 | statements accepted (valid PG) | 99.997% | 100% |
-| statements with a full tree | 62% | 100% |
-| latency / statement | **~1.05 µs** | ~9.1 µs |
+| statements with a full tree | 58% | 100% |
+| latency / statement | **~1.04 µs** | ~9.0 µs |
 | speedup | **~8.6×** | 1× |
 | Go memory / statement | **~1.0 KB** | ~2.9 KB |
-| Go allocations / statement | **~9** | ~57 |
+| Go allocations / statement | **~9** | ~58 |
 | cgo / C toolchain | none | required |
 
 `RawStmt` statements are excluded, so both sides do real parsing work. Memory
@@ -336,35 +337,35 @@ The original motivation for pgparse was a WebAssembly build of `pg_query`
 libpg_query as a wasm module via wazero) using too much memory. That is real and
 measurable. Each engine here parsed the regression corpus repeatedly; RSS is the
 process peak (cgo and wasm memory does not appear in Go's `MemStats`). Apple
-M1 Pro, one process per engine, one run (`make memcompare`):
+M1 Pro, one process per engine, the median of five runs of `make memcompare`:
 
 **Single-threaded**
 
 | engine | ns / statement | startup RSS | peak RSS |
 |---|--:|--:|--:|
-| **pgparse** | **~1,030** | **3 MB** | **17 MB** |
-| GoSQLX v1.19 | ~2,150 | 5 MB | 20 MB |
-| pg_query_go v18 (cgo) | ~8,390 | 9 MB | 22 MB |
-| go-pgquery (wasm) | ~73,800 | 286 MB | 299 MB |
+| **pgparse** | **~860** | **3 MB** | **17 MB** |
+| GoSQLX v1.19 | ~2,140 | 5 MB | 19 MB |
+| pg_query_go v18 (cgo) | ~8,560 | 10 MB | 22 MB |
+| go-pgquery (wasm) | ~74,000 | 289 MB | 302 MB |
 
 **8 concurrent workers**
 
 | engine | ns / statement | peak RSS |
 |---|--:|--:|
-| **pgparse** | **~383** | **24 MB** |
-| GoSQLX v1.19 | ~900 | 26 MB |
-| pg_query_go v18 (cgo) | ~2,070 | 31 MB |
-| go-pgquery (wasm) | ~22,700 | 304 MB |
+| **pgparse** | **~386** | **24 MB** |
+| GoSQLX v1.19 | ~906 | 27 MB |
+| pg_query_go v18 (cgo) | ~2,100 | 27 MB |
+| go-pgquery (wasm) | ~22,300 | 309 MB |
 
 This corpus includes the statements that an engine rejects, so its figures
 differ from the table above.
 
 **The wasm memory cost, and why pgparse avoids it.** WebAssembly linear memory
 can only *grow*: `memory.grow` never shrinks, and freed blocks are not returned
-to the OS. The wasm build also pays about **286 MB** at startup. Its memory under
+to the OS. The wasm build also pays about **289 MB** at startup. Its memory under
 concurrency is much better than it was: the June 2026 build peaks at about
 2.2 GB with 8 workers on this machine, and the December 2026 build at about
-304 MB.
+309 MB.
 
 pgparse is pure Go with no linear memory. Each parse allocates only its AST
 (tokens alias the input string — zero copy), and the garbage collector reclaims
@@ -407,8 +408,8 @@ BenchmarkTPCHWalk-10            104962    11329 ns/op                    0 B/op 
 The depth and node-count guards that make `Parse` safe on untrusted input (see
 [Stability](#stability)) add no allocations.
 
-The wider grammar of v1.6.0 costs some speed. Against v1.5.0 on the same machine,
-`Parse` takes 2–9% more time and `Deparse` takes about 11% more.
+Against v1.6.0 on the same machine, `Parse` takes 16–21% less time on most queries
+and 8% less on an `INSERT`. `Deparse` takes 12% less.
 
 Unlike cgo/wasm approaches, there is **no fixed startup memory cost** — a process
 that never parses pays nothing, and each parse allocates only its own AST. Low
@@ -424,14 +425,15 @@ make bench
 ### Head-to-head vs `pg_query_go`
 
 Benchmarked over the **TPC-H** query corpus (all 22 queries parse). Both engines
-parse the **identical** queries; `pg_query_go` **v18.1.0** is the cgo binding
+parse the **identical** queries, and each figure is the median of eight runs;
+`pg_query_go` **v18.1.0** is the cgo binding
 around the real PostgreSQL parser. Apple M1 Pro (`make compare`):
 
 | Engine | ns / query | B / query | allocs / query |
 |---|--:|--:|--:|
-| **pgparse** | **~5,380** | **~4,380** | **~32** |
-| `pg_query_go` v18 | ~53,500 | ~17,900 | ~392 |
-| **pgparse advantage** | **~10× faster** | **~4.1× less** | **~12× fewer** |
+| **pgparse** | **~4,390** | **~4,540** | **~22** |
+| `pg_query_go` v18 | ~53,300 | ~17,900 | ~393 |
+| **pgparse advantage** | **~12× faster** | **~3.9× less** | **~18× fewer** |
 
 `pg_query_go` does strictly *more* — it produces the full-fidelity PostgreSQL
 node tree for **every** statement kind. Its per-call cost includes the cgo

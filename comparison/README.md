@@ -21,7 +21,7 @@ module needs only Go 1.26.
 - `TestTreeEquality` — fidelity over the same files. PostgreSQL must build the
   same parse tree from `Deparse(Parse(sql))` as from `sql`. CI runs this test.
 - `make fullcorpus` (from the root) runs both tests over all `.sql` files in the
-  PostgreSQL 18 source: 61,270 valid statements. `PG_CORPUS` selects another
+  PostgreSQL 18 source: 69,231 valid statements. `PG_CORPUS` selects another
   directory.
 - `cmd/memprobe` + `cmd/memprobe-cgo` — CPU/RAM probes used by `make memcompare`,
   comparing pgparse, GoSQLX, the cgo `pg_query_go`, and the wasm

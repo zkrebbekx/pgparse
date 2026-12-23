@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.6.1] — 2026-12-24
+
 The AST, the `Deparse` output and the error messages do not change.
 
 ### Changed
@@ -24,6 +26,12 @@ The AST, the `Deparse` output and the error messages do not change.
   as a `RawStmt` after a failed structured parse, such as
   `ALTER TABLE t OWNER TO x`, scanned the script from its start. A script with
   10,000 of these statements now takes 3.4 ms, not 27.8 ms.
+- **The statement counts in the v1.6.0 notes were too low.** They left out 363 of
+  the 814 `.sql` files in the PostgreSQL 18 source. The full set has 69,231 valid
+  statements. v1.6.0 and v1.6.1 accept 69,229 of them (99.997%), and 28,806 of
+  those are a `RawStmt`. v1.5.0 accepts 67,711 (97.8%). The parser did not change.
+- The TPC-H table in the README now has the figures of this version. All speed and
+  memory tables come from new runs.
 
 ## [1.6.0] — 2026-12-24
 
@@ -310,7 +318,8 @@ First stable release. The public API is now covered by Semantic Versioning.
   subqueries, set operations, window functions, the scalar expression grammar,
   and an idiomatic typed AST. No cgo, no WebAssembly runtime.
 
-[Unreleased]: https://github.com/zkrebbekx/pgparse/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/zkrebbekx/pgparse/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/zkrebbekx/pgparse/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/zkrebbekx/pgparse/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/zkrebbekx/pgparse/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/zkrebbekx/pgparse/compare/v1.3.1...v1.4.0
