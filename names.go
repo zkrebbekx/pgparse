@@ -39,7 +39,7 @@ func funcKeyword(kw keyword) bool {
 const wordTable = "table"
 
 // isName reports whether t can be a column, table or alias name.
-func isName(t *Token) bool {
+func isName(t *token) bool {
 	return t.Type == TokenIdent || nameKeyword(t.kw)
 }
 
@@ -58,6 +58,9 @@ func valueFunc(w string) bool {
 
 // reservedWord reports whether the lowercase word w needs quotes as a name,
 // although it is not a pgparse keyword.
+//
+// bareIdent depends on one fact: each word here with an underscore is a value
+// function.
 func reservedWord(w string) bool {
 	switch w {
 	case "analyse", "analyze", "asymmetric", "authorization", "binary", "both",
@@ -86,20 +89,11 @@ func syntaxFunc(w string) bool {
 	return isSpecialFunc(w)
 }
 
-// isQuoted reports whether t is an identifier in double quotes.
-func isQuoted(t *Token) bool {
-	if t.Type != TokenIdent {
-		return false
-	}
-	c := t.Val[len(t.Val)-1]
-	return c == '"' || c == '\'' // the second for U&"name" UESCAPE 'c'
-}
-
 // isWordAt reports whether the token n places after the current one is the
 // lowercase word s, unquoted, in any letter case.
 func (p *parser) isWordAt(n int, s string) bool {
 	t := &p.toks[min(p.pos+n, len(p.toks)-1)]
-	return (t.Type == TokenIdent || t.Type == TokenKeyword) && wordEqual(t.Val, s)
+	return (t.Type == TokenIdent || t.Type == TokenKeyword) && wordEqual(p.text(t), s)
 }
 
 // acceptWords consumes the lowercase words in order, or nothing when the next
@@ -179,9 +173,10 @@ func (p *parser) parseTarget() (*TableName, error) {
 	return tn, nil
 }
 
-// identIs reports whether t is an identifier equal (case-insensitively) to s.
-// It is used for the words that are not pgparse keywords, which the lexer treats
-// as ordinary identifiers.
-func identIs(t Token, s string) bool {
-	return t.Type == TokenIdent && wordEqual(t.Val, s)
+// isIdent reports whether the current token is an identifier equal
+// (case-insensitively) to s. It is used for the words that are not pgparse
+// keywords, which the lexer treats as ordinary identifiers.
+func (p *parser) isIdent(s string) bool {
+	t := &p.toks[p.pos]
+	return t.Type == TokenIdent && wordEqual(p.text(t), s)
 }

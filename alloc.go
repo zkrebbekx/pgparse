@@ -9,13 +9,20 @@ const slabMax = 32
 // parser drops its slabs when the parse ends and never reuses them.
 type slab[T any] struct {
 	free []T
+	left int // the number of values that the rest of the input probably needs
 }
 
-// take returns a pointer to a zero T. When the chunk is empty, it allocates one
-// of want nodes, limited to the range 1 to slabMax.
-func (s *slab[T]) take(want int) *T {
+// grow makes a new chunk of at least n values.
+func (s *slab[T]) grow(n int) {
+	n = max(n, min(s.left, slabMax))
+	s.free = make([]T, n)
+	s.left -= n
+}
+
+// take returns a pointer to a zero T.
+func (s *slab[T]) take() *T {
 	if len(s.free) == 0 {
-		s.free = make([]T, min(max(want, 1), slabMax))
+		s.grow(1)
 	}
 	v := &s.free[0]
 	s.free = s.free[1:]
@@ -24,12 +31,12 @@ func (s *slab[T]) take(want int) *T {
 
 // takeN returns a slice of n zero values with no spare capacity, so an append
 // by the caller cannot write over a neighbour in the chunk.
-func (s *slab[T]) takeN(n, want int) []T {
+func (s *slab[T]) takeN(n int) []T {
 	if len(s.free) < n {
 		if n >= slabMax {
 			return make([]T, n)
 		}
-		s.free = make([]T, max(n, min(want, slabMax)))
+		s.grow(n)
 	}
 	v := s.free[:n:n]
 	s.free = s.free[n:]
@@ -44,6 +51,60 @@ type slabs struct {
 	names  slab[string]
 	exprs  slab[Expr]
 	tables slab[TableName]
+	froms  slab[TableExpr]
+}
+
+// tokenCounts holds the number of tokens that decide how many nodes an input
+// needs. The lexer counts them as it reads.
+type tokenCounts struct {
+	words      int                // identifiers
+	dots       int                // .
+	calls      int                // ( directly after a word: a call, or a type modifier
+	commas     int                // ,
+	fromCommas int                // commas in FROM lists
+	literals   int                // numbers and strings
+	operators  int                // operators, but not the words AND and OR
+	keywords   [kwDrop + 1]uint32 // each keyword
+	last       keyword            // the last keyword, other than AS
+}
+
+func (c *tokenCounts) keyword(kw keyword) {
+	c.keywords[kw]++
+	if kw != kwAs {
+		c.last = kw
+	}
+}
+
+func (c *tokenCounts) comma() {
+	c.commas++
+	if c.last == kwFrom {
+		c.fromCommas++
+	}
+}
+
+// of returns the number of tokens that are one of the keywords.
+func (c *tokenCounts) of(keywords ...keyword) int {
+	n := 0
+	for _, kw := range keywords {
+		n += int(c.keywords[kw])
+	}
+	return n
+}
+
+// expect sets the number of nodes that an input with the token counts c
+// probably needs. A wrong estimate costs memory or an allocation, not more.
+func (s *slabs) expect(c *tokenCounts) {
+	s.lits.left = c.literals + c.of(kwNull, kwTrue, kwFalse)
+	// Each binary operator makes one node, except the AND in BETWEEN.
+	s.bins.left = c.operators + c.of(kwAnd, kwOr) - c.of(kwBetween)
+	s.tables.left = c.fromCommas + c.of(kwFrom, kwJoin, kwInto, kwUpdate)
+	s.froms.left = c.fromCommas + c.of(kwFrom)
+	// The other names are columns, functions and aliases without AS.
+	s.names.left = c.words - c.of(kwAs) - s.tables.left
+	s.cols.left = s.names.left - c.dots
+	// Each comma or call puts an expression in a list. The commas of a SELECT list
+	// do not, and parseSelectList subtracts them.
+	s.exprs.left = c.commas - c.fromCommas + c.calls
 }
 
 // scratch holds the stacks that lists are gathered on before they are copied to
@@ -80,39 +141,40 @@ func pop[T any](stack *[]T, base int) []T {
 	return out
 }
 
-// share estimates how many more nodes of one kind this input needs, given that
-// about one token in every per tokens makes such a node.
-func (p *parser) share(per int) int { return (len(p.toks)-p.pos)/per + 1 }
-
 func (p *parser) newColumnRef(parts []string) *ColumnRef {
-	c := p.slabs.cols.take(p.share(8))
+	c := p.slabs.cols.take()
 	c.Parts = p.cloneNames(parts)
 	return c
 }
 
 func (p *parser) newLiteral(kind LiteralKind, val string) *Literal {
-	l := p.slabs.lits.take(p.share(12))
+	l := p.slabs.lits.take()
 	l.Kind, l.Val = kind, val
 	return l
 }
 
 func (p *parser) newBinary(op string, left, right Expr) *BinaryExpr {
-	b := p.slabs.bins.take(p.share(12))
+	b := p.slabs.bins.take()
 	b.Op, b.Left, b.Right = op, left, right
 	return b
 }
 
 // cloneNames copies parts, which can be on the stack, for storage in the AST.
 func (p *parser) cloneNames(parts []string) []string {
-	out := p.slabs.names.takeN(len(parts), p.share(6))
+	out := p.slabs.names.takeN(len(parts))
 	copy(out, parts)
+	return out
+}
+
+// popTo is pop with the new slice from the slab s.
+func popTo[T any](s *slab[T], stack *[]T, base int) []T {
+	out := s.takeN(len(*stack) - base)
+	copy(out, (*stack)[base:])
+	unwind(stack, base)
 	return out
 }
 
 // popExprs moves the expressions from base up off the scratch stack.
 func (p *parser) popExprs(base int) []Expr {
-	out := p.slabs.exprs.takeN(len(p.scratch.exprs)-base, p.share(10))
-	copy(out, p.scratch.exprs[base:])
-	unwind(&p.scratch.exprs, base)
-	return out
+	return popTo(&p.slabs.exprs, &p.scratch.exprs, base)
 }

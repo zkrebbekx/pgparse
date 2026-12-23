@@ -10,12 +10,13 @@ import (
 // time; parserPool recycles it for the next input after reset.
 type parser struct {
 	src       string
-	toks      []Token
+	toks      []token
 	pos       int
-	stmtStart int // token index where the current statement began
-	depth     int // current AST depth (guards against stack overflow)
-	cteDepth  int // number of CTE bodies around the current statement
-	nodes     int // running count of expression atoms built (guards memory)
+	stmtStart int  // token index where the current statement began
+	depth     int  // current AST depth (guards against stack overflow)
+	cteDepth  int  // number of CTE bodies around the current statement
+	nodes     int  // running count of expression atoms built (guards memory)
+	quiet     bool // errors are dropped, so do not build them; see ddlOrRaw
 
 	slabs   slabs   // node storage for this parse; dropped when it ends
 	scratch scratch // list stacks; kept for the next parse
@@ -48,7 +49,7 @@ var MaxNodes = 5_000_000 //nolint:gochecknoglobals // Public API: a limit the ca
 func (p *parser) enter() error {
 	p.depth++
 	if p.depth > maxNestingDepth {
-		return newSyntaxError(p.src, p.cur().Pos, "maximum nesting depth exceeded")
+		return p.errAt(p.cur(), "maximum nesting depth exceeded")
 	}
 	return nil
 }
@@ -67,7 +68,7 @@ func (p *parser) leaveTo(mark int) { p.depth = mark }
 func (p *parser) countNode() error {
 	p.nodes++
 	if p.nodes > MaxNodes {
-		return newSyntaxError(p.src, p.cur().Pos, "input produces too many nodes (exceeds MaxNodes)")
+		return p.errAt(p.cur(), "input produces too many nodes (exceeds MaxNodes)")
 	}
 	return nil
 }
@@ -75,21 +76,26 @@ func (p *parser) countNode() error {
 // reset prepares the parser for the pool. It keeps the token and scratch
 // buffers, and drops every reference to the input and the AST.
 func (p *parser) reset() {
-	clear(p.toks)
 	p.scratch.reset()
 	*p = parser{toks: p.toks[:0], scratch: p.scratch}
 }
 
-func (p *parser) cur() Token { return p.toks[p.pos] }
+func (p *parser) cur() token { return p.toks[p.pos] }
+
+// text returns the source text of t.
+func (p *parser) text(t *token) string { return p.src[t.pos:t.end] }
+
+// curText returns the source text of the current token.
+func (p *parser) curText() string { return p.text(&p.toks[p.pos]) }
 
 // tokType returns the type of the current token without a copy of the token.
 func (p *parser) tokType() TokenType { return p.toks[p.pos].Type }
 
 // peek returns the token after the current one, or EOF at the end, without a
 // copy of the token.
-func (p *parser) peek() *Token { return &p.toks[min(p.pos+1, len(p.toks)-1)] }
+func (p *parser) peek() *token { return &p.toks[min(p.pos+1, len(p.toks)-1)] }
 
-func (p *parser) advance() Token {
+func (p *parser) advance() token {
 	t := p.toks[p.pos]
 	if p.pos < len(p.toks)-1 {
 		p.pos++
@@ -120,7 +126,7 @@ func (p *parser) acceptType(tt TokenType) bool {
 	return false
 }
 
-func (p *parser) expectType(tt TokenType, what string) (Token, error) {
+func (p *parser) expectType(tt TokenType, what string) (token, error) {
 	t := p.cur()
 	if t.Type != tt {
 		return t, p.errf(t, "expected %s", what)
@@ -129,8 +135,19 @@ func (p *parser) expectType(tt TokenType, what string) (Token, error) {
 	return t, nil
 }
 
-func (p *parser) errf(t Token, format string, args ...any) error {
-	return newSyntaxError(p.src, t.Pos, sprintf(format, args...)+" near "+describe(t))
+func (p *parser) errf(t token, format string, args ...any) error {
+	if p.quiet {
+		return fallbackError{}
+	}
+	return p.errAt(t, sprintf(format, args...)+" near "+p.describe(t))
+}
+
+// errAt returns the syntax error msg at the token t.
+func (p *parser) errAt(t token, msg string) error {
+	if p.quiet {
+		return fallbackError{}
+	}
+	return newSyntaxError(p.src, t.pos, msg)
 }
 
 // ---------------------------------------------------------------------------
@@ -200,7 +217,7 @@ func (p *parser) parseStatement() (Stmt, error) {
 	case p.isKw(kwDrop):
 		return p.ddlOrRaw(p.parseDrop)
 	}
-	if isUtilityStart(p.cur()) {
+	if p.isUtilityStart(p.cur()) {
 		return p.parseRawStmt()
 	}
 	return nil, p.errf(p.cur(), "expected a statement (SELECT/INSERT/UPDATE/DELETE/CREATE/ALTER/DROP)")
@@ -223,9 +240,9 @@ func (p *parser) setWith(s *SelectStmt, with []*CTE) error {
 // balanced, and preserves the verbatim SQL.
 func (p *parser) parseRawStmt() (Stmt, error) {
 	startTok := p.toks[p.stmtStart]
-	kw := strings.ToUpper(startTok.Val)
+	kw := strings.ToUpper(p.text(&startTok))
 	if startTok.kw == kwWith {
-		kw = strings.ToUpper(p.cur().Val) // WITH ... MERGE
+		kw = strings.ToUpper(p.curText()) // WITH ... MERGE
 	}
 	depth := 0
 scan:
@@ -248,9 +265,9 @@ scan:
 	}
 	end := len(p.src)
 	if !p.atEOF() {
-		end = p.cur().Pos
+		end = p.cur().pos
 	}
-	sql := strings.TrimSpace(p.src[startTok.Pos:end])
+	sql := strings.TrimSpace(p.src[startTok.pos:end])
 	return &RawStmt{keyword: kw, SQL: sql}, nil
 }
 
@@ -316,12 +333,12 @@ func (p *parser) parseCTE() (*CTE, error) {
 	}
 	// Optional SEARCH / CYCLE clauses on a recursive CTE — recognised and
 	// preserved verbatim (not modelled), so deparse stays faithful.
-	auxStart := p.cur().Pos
+	auxStart := p.cur().pos
 	err = p.parseSearchCycle()
 	if err != nil {
 		return nil, err
 	}
-	if end := p.cur().Pos; end > auxStart {
+	if end := p.cur().pos; end > auxStart {
 		cte.Aux = strings.TrimSpace(p.src[auxStart:end])
 	}
 	return cte, nil
@@ -432,13 +449,12 @@ func (p *parser) isColumnListAhead() bool {
 func (p *parser) parseSelect() (*SelectStmt, error) {
 	// A WITH clause may lead a select expression anywhere it appears (subqueries,
 	// set-op operands, LATERAL items), not only at statement top level.
-	if err := p.enter(); err != nil {
+	err := p.enter()
+	if err != nil {
 		return nil, err
 	}
-	defer p.leave()
 	var with []*CTE
 	if p.isKw(kwWith) {
-		var err error
 		with, err = p.parseWith()
 		if err != nil {
 			return nil, err
@@ -452,6 +468,7 @@ func (p *parser) parseSelect() (*SelectStmt, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.leave() // Only the success path: an error discards the parser.
 	return node, p.setWith(node, with)
 }
 
@@ -475,12 +492,12 @@ func (p *parser) parseUnionExpr(first *SelectStmt) (*SelectStmt, error) {
 		return nil, err
 	}
 	mark := p.depth
-	defer p.leaveTo(mark)
 	for {
 		op := SetOpUnion
 		if p.isKw(kwExcept) {
 			op = SetOpExcept
 		} else if !p.isKw(kwUnion) {
+			p.leaveTo(mark)
 			return left, nil
 		}
 		all, err := p.parseSetOperator()
@@ -518,7 +535,6 @@ func (p *parser) parseSetOperator() (all bool, err error) {
 // Its first operand is already parsed.
 func (p *parser) parseIntersectExpr(left *SelectStmt) (*SelectStmt, error) {
 	mark := p.depth
-	defer p.leaveTo(mark)
 	for p.isKw(kwIntersect) {
 		all, err := p.parseSetOperator()
 		if err != nil {
@@ -530,6 +546,7 @@ func (p *parser) parseIntersectExpr(left *SelectStmt) (*SelectStmt, error) {
 		}
 		left = &SelectStmt{SetOp: SetOpIntersect, SetAll: all, Left: left, Right: right}
 	}
+	p.leaveTo(mark)
 	return left, nil
 }
 
@@ -729,10 +746,10 @@ func (p *parser) parseTail(s *SelectStmt) error {
 			err = p.parseLimit(s)
 		case p.isKw(kwOffset):
 			err = p.parseOffset(s)
-		case identIs(p.cur(), wordFetch):
+		case p.isIdent(wordFetch):
 			err = p.parseFetch(s)
 		case p.acceptWords("for", "read", "only"):
-		case identIs(p.cur(), "for"):
+		case p.isIdent("for"):
 			// Row-level locking: FOR UPDATE|SHARE|... [OF t,...] [NOWAIT|SKIP LOCKED].
 			var lc LockClause
 			lc, err = p.parseLockClause()
@@ -814,14 +831,14 @@ func (p *parser) parseLockClause() (LockClause, error) {
 	case p.isKw(kwUpdate):
 		p.advance()
 		lc.Strength = "UPDATE"
-	case identIs(p.cur(), "share"):
+	case p.isIdent("share"):
 		p.advance()
 		lc.Strength = "SHARE"
-	case identIs(p.cur(), "key"):
+	case p.isIdent("key"):
 		p.advance()
 		p.acceptWord("share")
 		lc.Strength = "KEY SHARE"
-	case identIs(p.cur(), "no"):
+	case p.isIdent("no"):
 		p.advance()
 		p.acceptWord("key")
 		p.acceptKw(kwUpdate)
@@ -878,11 +895,11 @@ func (p *parser) parseGroupElem() (Expr, error) {
 	}
 	var kind string
 	switch {
-	case p.peek().Type == TokenLParen && identIs(p.cur(), "rollup"):
+	case p.peek().Type == TokenLParen && p.isIdent("rollup"):
 		kind = "ROLLUP"
-	case p.peek().Type == TokenLParen && identIs(p.cur(), "cube"):
+	case p.peek().Type == TokenLParen && p.isIdent("cube"):
 		kind = "CUBE"
-	case identIs(p.cur(), "grouping") && identIs(*p.peek(), "sets"):
+	case p.isIdent("grouping") && p.isWordAt(1, "sets"):
 		kind = "GROUPING SETS"
 	}
 	if kind == "" {
@@ -924,6 +941,7 @@ func (p *parser) parseSelectList() ([]SelectItem, error) {
 		if !p.acceptType(TokenComma) {
 			break
 		}
+		p.slabs.exprs.left--
 	}
 	return pop(&p.scratch.items, base), nil
 }
@@ -972,16 +990,16 @@ func (p *parser) parseOptionalAlias() (alias string, ok bool, err error) {
 		t := p.cur()
 		if t.Type == TokenIdent || t.Type == TokenKeyword {
 			p.advance()
-			return identText(t), true, nil
+			return p.identText(t), true, nil
 		}
 		return "", false, p.errf(t, "expected alias")
 	}
 	// A bare name that does not start a clause acts as an alias.
 	t := &p.toks[p.pos]
-	if !bareLabel(t.kw) || t.kw == kwNone && (t.Type != TokenIdent || startsClause(t) && !identIs(*t, "natural")) {
+	if !bareLabel(t.kw) || t.kw == kwNone && (t.Type != TokenIdent || p.startsClause(t) && !p.isIdent("natural")) {
 		return "", false, nil
 	}
-	return identText(p.advance()), true, nil
+	return p.identText(p.advance()), true, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1000,7 +1018,7 @@ func (p *parser) parseFromList() ([]TableExpr, error) {
 			break
 		}
 	}
-	return pop(&p.scratch.tables, base), nil
+	return popTo(&p.slabs.froms, &p.scratch.tables, base), nil
 }
 
 // parseTableExpr parses a table primary followed by any join chain.
@@ -1008,29 +1026,26 @@ func (p *parser) parseTableExpr() (TableExpr, error) {
 	if err := p.enter(); err != nil {
 		return nil, err
 	}
-	defer p.leave()
 	left, err := p.parseTablePrimary()
 	if err != nil {
 		return nil, err
 	}
-	return p.parseJoinChain(left)
+	left, err = p.parseJoinChain(left)
+	p.leave()
+	return left, err
 }
 
 // parseJoinChain parses the joins after the table left.
 func (p *parser) parseJoinChain(left TableExpr) (TableExpr, error) {
 	mark := p.depth
-	defer p.leaveTo(mark)
-	for {
-		natural := identIs(p.cur(), "natural")
+	for p.isJoinStart() {
+		natural := p.isIdent("natural")
 		if natural {
 			p.advance()
 		}
 		jk, ok := p.peekJoinKind()
 		if !ok {
-			if natural {
-				return nil, p.errf(p.cur(), "expected JOIN after NATURAL")
-			}
-			return left, nil
+			return nil, p.errf(p.cur(), "expected JOIN after NATURAL")
 		}
 		if err := p.enter(); err != nil {
 			return nil, err
@@ -1049,6 +1064,8 @@ func (p *parser) parseJoinChain(left TableExpr) (TableExpr, error) {
 		}
 		left = je
 	}
+	p.leaveTo(mark)
+	return left, nil
 }
 
 // isJoinStart reports whether a join starts at the current token.
@@ -1057,7 +1074,7 @@ func (p *parser) isJoinStart() bool {
 	case kwJoin, kwInner, kwCross, kwLeft, kwRight, kwFull:
 		return true
 	}
-	return identIs(p.cur(), "natural")
+	return p.isIdent("natural")
 }
 
 // peekJoinKind detects and consumes a join keyword prefix, returning its kind.
@@ -1171,7 +1188,8 @@ func (p *parser) parseUsingOperator() (string, error) {
 	if !isOperator(op.Type) {
 		return "", p.errf(op, "expected an operator after USING")
 	}
-	return p.advance().Val, nil
+	p.advance()
+	return p.text(&op), nil
 }
 
 func (p *parser) parseNameList() ([]string, error) {
@@ -1202,7 +1220,7 @@ func (p *parser) parseNameList() ([]string, error) {
 // column names and the verbatim "(...)" text (so a definition list keeps its
 // types when deparsed).
 func (p *parser) parseFuncColumnDefs() (names []string, text string, err error) {
-	start := p.cur().Pos
+	start := p.cur().pos
 	_, err = p.expectType(TokenLParen, "'('")
 	if err != nil {
 		return nil, "", err
@@ -1229,7 +1247,7 @@ func (p *parser) parseFuncColumnDefs() (names []string, text string, err error) 
 	if err != nil {
 		return nil, "", err
 	}
-	return names, p.src[start : rparen.Pos+1], nil
+	return names, p.src[start : rparen.pos+1], nil
 }
 
 // skipColumnType consumes type [COLLATE collation].
@@ -1272,7 +1290,7 @@ func (p *parser) parseIdent(what string) (string, error) {
 		return "", p.errf(t, "expected %s", what)
 	}
 	p.advance()
-	return identText(t), nil
+	return p.identText(t), nil
 }
 
 // parseAttrName reads an attribute name following a '.', e.g. the "order" in
@@ -1284,12 +1302,12 @@ func (p *parser) parseAttrName(what string) (string, error) {
 		return "", p.errf(t, "expected %s", what)
 	}
 	p.advance()
-	return identText(t), nil
+	return p.identText(t), nil
 }
 
 // identText strips surrounding double quotes from a quoted identifier.
-func identText(t Token) string {
-	v := t.Val
+func (p *parser) identText(t token) string {
+	v := p.text(&t)
 	if t.plain {
 		return v
 	}
@@ -1327,9 +1345,9 @@ func sprintf(format string, args ...any) string {
 	return fmt.Sprintf(format, args...)
 }
 
-func describe(t Token) string {
+func (p *parser) describe(t token) string {
 	if t.Type == TokenEOF {
 		return "end of input"
 	}
-	return strconv.Quote(t.Val)
+	return strconv.Quote(p.text(&t))
 }

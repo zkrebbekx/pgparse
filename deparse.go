@@ -46,6 +46,8 @@ type deparser struct{ b []byte }
 
 func (d *deparser) ws(s string) { d.b = append(d.b, s...) }
 
+func (d *deparser) char(c byte) { d.b = append(d.b, c) }
+
 func (d *deparser) node(n Node) {
 	switch x := n.(type) {
 	case *SelectStmt:
@@ -97,22 +99,22 @@ func (d *deparser) with(ctes []*CTE) {
 		if len(c.Columns) > 0 {
 			d.ws(" (")
 			d.identList(c.Columns)
-			d.ws(")")
+			d.char(')')
 		}
 		d.ws(" AS ")
 		if c.Materialized != "" {
 			d.ws(c.Materialized)
-			d.ws(" ")
+			d.char(' ')
 		}
-		d.ws("(")
+		d.char('(')
 		d.node(c.Stmt)
-		d.ws(")")
+		d.char(')')
 		if c.Aux != "" {
-			d.ws(" ")
+			d.char(' ')
 			d.ws(c.Aux)
 		}
 	}
-	d.ws(" ")
+	d.char(' ')
 }
 
 func (d *deparser) selectStmt(s *SelectStmt) {
@@ -135,9 +137,9 @@ func (d *deparser) values(rows [][]Expr) {
 		if i > 0 {
 			d.ws(", ")
 		}
-		d.ws("(")
+		d.char('(')
 		d.exprList(row)
-		d.ws(")")
+		d.char(')')
 	}
 }
 
@@ -168,11 +170,11 @@ func (d *deparser) selectCore(s *SelectStmt) {
 		if len(s.DistinctOn) > 0 {
 			d.ws(" ON (")
 			d.exprList(s.DistinctOn)
-			d.ws(")")
+			d.char(')')
 		}
 	}
 	if len(s.Columns) > 0 {
-		d.ws(" ")
+		d.char(' ')
 	}
 	d.selectItems(s.Columns)
 	if s.Into != nil {
@@ -235,9 +237,9 @@ func (d *deparser) clause(keyword string, e Expr) {
 // (set-operator precedence and left-associativity would regroup the operands).
 func (d *deparser) setOperand(s *SelectStmt) {
 	if s.SetOp != SetOpNone || len(s.With) > 0 || len(s.OrderBy) > 0 || s.Limit != nil || s.Offset != nil || len(s.Locking) > 0 {
-		d.ws("(")
+		d.char('(')
 		d.selectStmt(s)
-		d.ws(")")
+		d.char(')')
 		return
 	}
 	d.selectStmt(s)
@@ -258,9 +260,9 @@ func (d *deparser) tail(s *SelectStmt) {
 		if _, ok := s.Limit.(*Literal); ok {
 			d.expr(s.Limit)
 		} else {
-			d.ws("(")
+			d.char('(')
 			d.expr(unparen(s.Limit))
-			d.ws(")")
+			d.char(')')
 		}
 		d.ws(" ROWS WITH TIES")
 	}
@@ -272,7 +274,7 @@ func (d *deparser) tail(s *SelectStmt) {
 			d.identList(lc.Of)
 		}
 		if lc.Wait != "" {
-			d.ws(" ")
+			d.char(' ')
 			d.ws(lc.Wait)
 		}
 	}
@@ -321,7 +323,7 @@ func (d *deparser) selectItems(items []SelectItem) {
 			d.ws(", ")
 		}
 		if it.Star && it.Expr == nil {
-			d.ws("*")
+			d.char('*')
 		} else {
 			d.expr(it.Expr)
 		}
@@ -339,7 +341,7 @@ func (d *deparser) insert(s *InsertStmt) {
 	if len(s.Columns) > 0 {
 		d.ws(" (")
 		d.targetList(s.Columns)
-		d.ws(")")
+		d.char(')')
 	}
 	if s.Overriding != "" {
 		d.ws(" OVERRIDING ")
@@ -350,7 +352,7 @@ func (d *deparser) insert(s *InsertStmt) {
 	case s.DefaultValues:
 		d.ws(" DEFAULT VALUES")
 	case s.Select != nil:
-		d.ws(" ")
+		d.char(' ')
 		d.selectStmt(s.Select)
 	case len(s.Rows) > 0:
 		d.ws(" VALUES ")
@@ -358,9 +360,9 @@ func (d *deparser) insert(s *InsertStmt) {
 			if i > 0 {
 				d.ws(", ")
 			}
-			d.ws("(")
+			d.char('(')
 			d.exprList(row)
-			d.ws(")")
+			d.char(')')
 		}
 	}
 	if s.OnConflict != nil {
@@ -377,7 +379,7 @@ func (d *deparser) onConflict(oc *OnConflict) {
 	} else if len(oc.Targets) > 0 {
 		d.ws(" (")
 		d.targetList(oc.Targets)
-		d.ws(")")
+		d.char(')')
 		if oc.IndexWhere != nil {
 			d.ws(" WHERE ")
 			d.expr(oc.IndexWhere)
@@ -427,13 +429,13 @@ func (d *deparser) assignments(as []Assignment) {
 			d.ws(", ")
 		}
 		if len(a.Columns) > 0 {
-			d.ws("(")
+			d.char('(')
 			d.identList(a.Columns)
 			d.ws(") = ")
 			if len(a.Values) > 0 {
-				d.ws("(")
+				d.char('(')
 				d.exprList(a.Values)
-				d.ws(")")
+				d.char(')')
 			} else if a.Value != nil {
 				d.expr(a.Value)
 			}
@@ -468,9 +470,9 @@ func (d *deparser) table(t TableExpr) {
 		if x.Lateral {
 			d.ws("LATERAL ")
 		}
-		d.ws("(")
+		d.char('(')
 		d.selectStmt(x.Select)
-		d.ws(")")
+		d.char(')')
 		d.alias(x.Alias, x.Columns)
 	case *JoinExpr:
 		d.join(x)
@@ -484,16 +486,16 @@ func (d *deparser) sample(ts *TableSample) {
 	d.ws(" TABLESAMPLE ")
 	if ts.Schema != "" {
 		d.ws(quoteIdent(ts.Schema))
-		d.ws(".")
+		d.char('.')
 	}
 	d.ws(quoteIdent(ts.Method))
 	d.ws(" (")
 	d.exprList(ts.Args)
-	d.ws(")")
+	d.char(')')
 	if ts.Seed != nil {
 		d.ws(" REPEATABLE (")
 		d.expr(ts.Seed)
-		d.ws(")")
+		d.char(')')
 	}
 }
 
@@ -510,7 +512,7 @@ func (d *deparser) rowsFrom(list []*FuncTable) {
 			d.ws(ft.ColumnsText)
 		}
 	}
-	d.ws(")")
+	d.char(')')
 }
 
 // funcTable renders a set-returning function as a FROM item.
@@ -537,9 +539,9 @@ func (d *deparser) funcTable(x *FuncTable) {
 	case x.ColumnsText != "":
 		d.ws(x.ColumnsText) // verbatim, preserves column types
 	case len(x.Columns) > 0:
-		d.ws("(")
+		d.char('(')
 		d.identList(x.Columns)
-		d.ws(")")
+		d.char(')')
 	}
 }
 
@@ -553,7 +555,7 @@ func (d *deparser) alias(alias string, cols []string) {
 	if len(cols) > 0 {
 		d.ws(" (")
 		d.identList(cols)
-		d.ws(")")
+		d.char(')')
 	}
 }
 
@@ -563,9 +565,9 @@ func (d *deparser) join(j *JoinExpr) {
 		d.joinBody(j, j.Alias)
 		return
 	}
-	d.ws("(")
+	d.char('(')
 	d.joinBody(j, j.UsingAlias)
-	d.ws(")")
+	d.char(')')
 	d.alias(j.Alias, j.Columns)
 }
 
@@ -574,9 +576,9 @@ func (d *deparser) join(j *JoinExpr) {
 func (d *deparser) joinRight(j *JoinExpr) {
 	r, ok := j.Right.(*JoinExpr)
 	if ok && !r.Paren && (j.Kind == JoinCross || j.Natural) {
-		d.ws("(")
+		d.char('(')
 		d.join(r)
-		d.ws(")")
+		d.char(')')
 		return
 	}
 	d.table(j.Right)
@@ -609,7 +611,7 @@ func (d *deparser) joinBody(j *JoinExpr, alias string) {
 	if len(j.Using) > 0 {
 		d.ws(" USING (")
 		d.identList(j.Using)
-		d.ws(")")
+		d.char(')')
 	}
 	d.alias(alias, nil)
 }
@@ -617,11 +619,11 @@ func (d *deparser) joinBody(j *JoinExpr, alias string) {
 func (d *deparser) tableName(t *TableName) {
 	if t.Catalog != "" {
 		d.ws(quoteIdent(t.Catalog))
-		d.ws(".")
+		d.char('.')
 	}
 	if t.Schema != "" {
 		d.ws(quoteIdent(t.Schema))
-		d.ws(".")
+		d.char('.')
 	}
 	d.ws(quoteIdent(t.Name))
 }
@@ -637,23 +639,23 @@ func (d *deparser) expr(e Expr) { //nolint:funlen // See above.
 	case *ColumnRef:
 		d.columnRef(x)
 	case *Star:
-		d.ws("*")
+		d.char('*')
 	case *Literal:
 		d.literal(x)
 	case *Param:
-		d.ws("$")
+		d.char('$')
 		d.ws(strconv.Itoa(x.Num))
 	case *BinaryExpr:
 		d.expr(x.Left)
-		d.ws(" ")
+		d.char(' ')
 		d.ws(x.Op)
-		d.ws(" ")
+		d.char(' ')
 		d.expr(x.Right)
 	case *UnaryExpr:
 		d.unary(x)
 	case *PostfixExpr:
 		d.expr(x.Operand)
-		d.ws(" ")
+		d.char(' ')
 		d.ws(x.Op)
 	case *CurrentOfExpr:
 		d.ws("CURRENT OF ")
@@ -690,9 +692,9 @@ func (d *deparser) expr(e Expr) { //nolint:funlen // See above.
 		}
 		d.subquery("EXISTS (", x.Select)
 	case *ParenExpr:
-		d.ws("(")
+		d.char('(')
 		d.expr(x.Expr)
-		d.ws(")")
+		d.char(')')
 	case *SubscriptExpr:
 		d.subscript(x)
 	case *AnyAllExpr:
@@ -711,21 +713,21 @@ func (d *deparser) expr(e Expr) { //nolint:funlen // See above.
 		if x.Explicit {
 			d.ws("ROW")
 		}
-		d.ws("(")
+		d.char('(')
 		d.exprList(x.Elements)
-		d.ws(")")
+		d.char(')')
 	case *GroupingExpr:
 		d.ws(x.Kind)
 		d.ws(" (")
 		d.exprList(x.Args)
-		d.ws(")")
+		d.char(')')
 	case *CollateExpr:
 		d.expr(x.Expr)
 		d.ws(" COLLATE ")
 		d.ws(x.Collation)
 	case *FieldExpr:
 		d.expr(x.Expr)
-		d.ws(".")
+		d.char('.')
 		d.ident(x.Field)
 	}
 }
@@ -735,7 +737,7 @@ func (d *deparser) expr(e Expr) { //nolint:funlen // See above.
 func (d *deparser) cast(x *CastExpr) {
 	if x.Prefix && fixedLength(x.Type) {
 		d.ws(x.Type)
-		d.ws(" ")
+		d.char(' ')
 		d.expr(x.Expr)
 		return
 	}
@@ -743,13 +745,13 @@ func (d *deparser) cast(x *CastExpr) {
 	d.expr(x.Expr)
 	d.ws(" AS ")
 	d.ws(x.Type)
-	d.ws(")")
+	d.char(')')
 }
 
 // ident renders an identifier part, or a bare * for a whole-row reference.
 func (d *deparser) ident(p string) {
 	if p == "*" {
-		d.ws("*")
+		d.char('*')
 	} else {
 		d.ws(quoteIdent(p))
 	}
@@ -759,7 +761,7 @@ func (d *deparser) ident(p string) {
 func (d *deparser) subquery(open string, s *SelectStmt) {
 	d.ws(open)
 	d.selectStmt(s)
-	d.ws(")")
+	d.char(')')
 }
 
 func (d *deparser) columnRef(x *ColumnRef) {
@@ -774,7 +776,7 @@ func (d *deparser) columnRef(x *ColumnRef) {
 	}
 	for i, p := range x.Parts {
 		if i > 0 {
-			d.ws(".")
+			d.char('.')
 		}
 		d.ident(p)
 	}
@@ -788,7 +790,7 @@ func (d *deparser) unary(x *UnaryExpr) {
 	// line comment), and -* would emit -* (one operator). All three fail to
 	// re-parse.
 	if isWordOp(x.Op) || startsWithOpChar(x.Operand) {
-		d.ws(" ")
+		d.char(' ')
 	}
 	d.expr(x.Operand)
 }
@@ -804,7 +806,7 @@ func (d *deparser) in(x *InExpr) {
 	} else {
 		d.exprList(x.List)
 	}
-	d.ws(")")
+	d.char(')')
 }
 
 func (d *deparser) is(x *IsExpr) {
@@ -846,22 +848,22 @@ func (d *deparser) like(x *LikeExpr) {
 
 func (d *deparser) subscript(x *SubscriptExpr) {
 	d.expr(x.Base)
-	d.ws("[")
+	d.char('[')
 	if x.Lower != nil {
 		d.expr(x.Lower)
 	}
 	if x.Slice {
-		d.ws(":")
+		d.char(':')
 		if x.Upper != nil {
 			d.expr(x.Upper)
 		}
 	}
-	d.ws("]")
+	d.char(']')
 }
 
 func (d *deparser) anyAll(x *AnyAllExpr) {
 	d.expr(x.Left)
-	d.ws(" ")
+	d.char(' ')
 	d.ws(x.Op)
 	if x.Any {
 		d.ws(" ANY (")
@@ -873,7 +875,7 @@ func (d *deparser) anyAll(x *AnyAllExpr) {
 	} else {
 		d.expr(x.Right)
 	}
-	d.ws(")")
+	d.char(')')
 }
 
 func (d *deparser) array(x *ArrayExpr) {
@@ -883,7 +885,7 @@ func (d *deparser) array(x *ArrayExpr) {
 	}
 	d.ws("ARRAY[")
 	d.exprList(x.Elements)
-	d.ws("]")
+	d.char(']')
 }
 
 func (d *deparser) literal(l *Literal) {
@@ -902,10 +904,10 @@ func (d *deparser) literal(l *Literal) {
 func (d *deparser) funcCall(f *FuncCall) {
 	if f.Schema != "" {
 		d.ws(quoteIdent(f.Schema))
-		d.ws(".")
+		d.char('.')
 	}
 	d.funcName(f)
-	d.ws("(")
+	d.char('(')
 	if f.Schema == "" && !f.Quoted && f.Keywords == nil && defaultKeywords(f) != nil {
 		// A call that the parser did not build.
 		c := *f
@@ -914,22 +916,22 @@ func (d *deparser) funcCall(f *FuncCall) {
 	}
 	switch {
 	case f.Star:
-		d.ws("*")
+		d.char('*')
 	case f.Keywords != nil || f.Subquery != nil:
 		d.keywordArgs(f)
 	default:
 		d.callArgs(f)
 	}
-	d.ws(")")
+	d.char(')')
 	if len(f.WithinGroup) > 0 {
 		d.ws(" WITHIN GROUP (ORDER BY ")
 		d.orderList(f.WithinGroup)
-		d.ws(")")
+		d.char(')')
 	}
 	if f.Filter != nil {
 		d.ws(" FILTER (WHERE ")
 		d.expr(f.Filter)
-		d.ws(")")
+		d.char(')')
 	}
 	if f.Over != nil {
 		d.over(f.Over)
@@ -986,7 +988,7 @@ func (d *deparser) over(w *WindowDef) {
 
 // windowSpec renders the "(...)" body of a window definition.
 func (d *deparser) windowSpec(w *WindowDef) {
-	d.ws("(")
+	d.char('(')
 	sp := false
 	if w.Ref != "" {
 		d.ws(quoteIdent(w.Ref))
@@ -994,7 +996,7 @@ func (d *deparser) windowSpec(w *WindowDef) {
 	}
 	if len(w.PartitionBy) > 0 {
 		if sp {
-			d.ws(" ")
+			d.char(' ')
 		}
 		d.ws("PARTITION BY ")
 		d.exprList(w.PartitionBy)
@@ -1002,7 +1004,7 @@ func (d *deparser) windowSpec(w *WindowDef) {
 	}
 	if len(w.OrderBy) > 0 {
 		if sp {
-			d.ws(" ")
+			d.char(' ')
 		}
 		d.ws("ORDER BY ")
 		d.orderList(w.OrderBy)
@@ -1010,16 +1012,16 @@ func (d *deparser) windowSpec(w *WindowDef) {
 	}
 	if w.Frame != nil {
 		if sp {
-			d.ws(" ")
+			d.char(' ')
 		}
 		d.frame(w.Frame)
 	}
-	d.ws(")")
+	d.char(')')
 }
 
 func (d *deparser) frame(f *WindowFrame) {
 	d.ws(f.Mode)
-	d.ws(" ")
+	d.char(' ')
 	if f.End != nil {
 		d.ws("BETWEEN ")
 		d.frameBound(f.Start)
@@ -1029,7 +1031,7 @@ func (d *deparser) frame(f *WindowFrame) {
 		d.frameBound(f.Start)
 	}
 	if f.Exclude != "" {
-		d.ws(" ")
+		d.char(' ')
 		d.ws(f.Exclude)
 	}
 }
@@ -1054,7 +1056,7 @@ func (d *deparser) frameBound(b FrameBound) {
 func (d *deparser) caseExpr(c *CaseExpr) {
 	d.ws("CASE")
 	if c.Operand != nil {
-		d.ws(" ")
+		d.char(' ')
 		d.expr(c.Operand)
 	}
 	for _, w := range c.Whens {
@@ -1188,24 +1190,32 @@ func isWordOp(op string) bool {
 // quoteIdent double-quotes an identifier only when it is not a safe bare
 // identifier (lowercase letters, digits, underscore, not starting with a digit).
 func quoteIdent(s string) string {
-	if s == "" {
-		return `""`
-	}
-	safe := true
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= 'a' && c <= 'z', c == '_':
-		case c >= '0' && c <= '9' && i > 0:
-		default:
-			safe = false
-		}
-		if !safe {
-			break
-		}
-	}
-	if safe && lookupKeyword(s) == kwNone && !reservedWord(s) {
+	if bareIdent(s) {
 		return s
 	}
 	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+}
+
+// bareIdent reports whether s needs no quotes as an identifier.
+func bareIdent(s string) bool {
+	if s == "" || isDigit(s[0]) {
+		return false
+	}
+	letters := true
+	for i := range len(s) {
+		c := s[i]
+		if c >= 'a' && c <= 'z' {
+			continue
+		}
+		if c != '_' && !isDigit(c) {
+			return false
+		}
+		letters = false
+	}
+	if !letters {
+		// The only reserved words with another character are current_date and
+		// the like.
+		return !valueFunc(s)
+	}
+	return lookupKeyword(s) == kwNone && !reservedWord(s)
 }

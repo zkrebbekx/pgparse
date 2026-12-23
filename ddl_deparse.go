@@ -29,15 +29,15 @@ func (d *deparser) createTable(s *CreateTableStmt) {
 		first = false
 		d.tableConstraint(&s.Constraints[i])
 	}
-	d.ws(")")
+	d.char(')')
 }
 
 func (d *deparser) columnDef(c *ColumnDef) {
 	d.ws(quoteIdent(c.Name))
-	d.ws(" ")
+	d.char(' ')
 	d.ws(c.Type)
 	for i := range c.Constraints {
-		d.ws(" ")
+		d.char(' ')
 		d.columnConstraint(&c.Constraints[i])
 	}
 }
@@ -46,7 +46,7 @@ func (d *deparser) columnConstraint(c *ColumnConstraint) {
 	if c.Name != "" {
 		d.ws("CONSTRAINT ")
 		d.ws(quoteIdent(c.Name))
-		d.ws(" ")
+		d.char(' ')
 	}
 	switch c.Kind {
 	case ColConstraintNotNull:
@@ -63,14 +63,14 @@ func (d *deparser) columnConstraint(c *ColumnConstraint) {
 	case ColConstraintCheck:
 		d.ws("CHECK (")
 		d.expr(c.Check)
-		d.ws(")")
+		d.char(')')
 	case ColConstraintReferences:
 		d.ws("REFERENCES ")
 		d.tableName(c.RefTable)
 		if len(c.RefColumns) > 0 {
 			d.ws(" (")
 			d.identList(c.RefColumns)
-			d.ws(")")
+			d.char(')')
 		}
 	}
 }
@@ -79,21 +79,21 @@ func (d *deparser) tableConstraint(c *TableConstraint) {
 	if c.Name != "" {
 		d.ws("CONSTRAINT ")
 		d.ws(quoteIdent(c.Name))
-		d.ws(" ")
+		d.char(' ')
 	}
 	switch c.Kind {
 	case TableConstraintPrimaryKey:
 		d.ws("PRIMARY KEY (")
 		d.identList(c.Columns)
-		d.ws(")")
+		d.char(')')
 	case TableConstraintUnique:
 		d.ws("UNIQUE (")
 		d.identList(c.Columns)
-		d.ws(")")
+		d.char(')')
 	case TableConstraintCheck:
 		d.ws("CHECK (")
 		d.expr(c.Check)
-		d.ws(")")
+		d.char(')')
 	case TableConstraintForeignKey:
 		d.ws("FOREIGN KEY (")
 		d.identList(c.Columns)
@@ -102,7 +102,7 @@ func (d *deparser) tableConstraint(c *TableConstraint) {
 		if len(c.RefColumns) > 0 {
 			d.ws(" (")
 			d.identList(c.RefColumns)
-			d.ws(")")
+			d.char(')')
 		}
 	}
 }
@@ -120,7 +120,7 @@ func (d *deparser) createView(s *CreateViewStmt) {
 	if len(s.Columns) > 0 {
 		d.ws(" (")
 		d.identList(s.Columns)
-		d.ws(")")
+		d.char(')')
 	}
 	d.ws(" AS ")
 	d.selectStmt(s.Select)
@@ -140,7 +140,7 @@ func (d *deparser) createIndex(s *CreateIndexStmt) {
 	}
 	if s.Name != "" {
 		d.ws(quoteIdent(s.Name))
-		d.ws(" ")
+		d.char(' ')
 	}
 	d.ws("ON ")
 	d.tableName(s.Table)
@@ -158,7 +158,7 @@ func (d *deparser) createIndex(s *CreateIndexStmt) {
 			d.ws(" DESC")
 		}
 	}
-	d.ws(")")
+	d.char(')')
 	if s.Where != nil {
 		d.ws(" WHERE ")
 		d.expr(s.Where)
@@ -168,7 +168,7 @@ func (d *deparser) createIndex(s *CreateIndexStmt) {
 func (d *deparser) drop(s *DropStmt) {
 	d.ws("DROP ")
 	d.ws(s.Object)
-	d.ws(" ")
+	d.char(' ')
 	if s.IfExists {
 		d.ws("IF EXISTS ")
 	}
@@ -189,7 +189,7 @@ func (d *deparser) alter(s *AlterTableStmt) {
 		d.ws("IF EXISTS ")
 	}
 	d.tableName(s.Table)
-	d.ws(" ")
+	d.char(' ')
 	for i := range s.Actions {
 		if i > 0 {
 			d.ws(", ")

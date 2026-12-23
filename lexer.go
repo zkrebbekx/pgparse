@@ -10,7 +10,10 @@ import (
 // source (no per-token heap allocation).
 type Lexer struct {
 	src string
-	pos int // current byte offset
+	pos int    // current byte offset
+	msg string // the message of the last TokenError
+
+	counts tokenCounts
 }
 
 // NewLexer returns a Lexer positioned at the start of src.
@@ -26,20 +29,49 @@ var MaxInputBytes = 16 << 20 //nolint:gochecknoglobals // Public API: a limit th
 // Tokenize scans the entire input into a token slice terminated by TokenEOF.
 // The slice is pre-sized from the input length to minimise reallocation.
 func (l *Lexer) Tokenize() ([]Token, error) {
-	if len(l.src) > MaxInputBytes {
-		return nil, &SyntaxError{Pos: 0, Msg: fmt.Sprintf("input of %d bytes exceeds MaxInputBytes (%d)", len(l.src), MaxInputBytes)}
+	err := l.checkSize()
+	if err != nil {
+		return nil, err
 	}
-	return l.tokenizeInto(make([]Token, 0, len(l.src)/4+8))
+	toks := make([]Token, 0, len(l.src)/4+8)
+	for {
+		t := l.Next()
+		if t.Type == TokenError {
+			return toks, newSyntaxError(l.src, t.Pos, t.Val)
+		}
+		toks = append(toks, t)
+		if t.Type == TokenEOF {
+			return toks, nil
+		}
+	}
 }
 
 // Next returns the next token, skipping whitespace and comments.
 func (l *Lexer) Next() Token {
-	l.skipTrivia()
-	start := l.pos
-	if start >= len(l.src) {
-		return Token{Type: TokenEOF, Pos: start}
+	t := l.scan()
+	val := l.src[t.pos:t.end]
+	if t.Type == TokenError {
+		val = l.msg
 	}
-	c := l.src[start]
+	return Token{Type: t.Type, Val: val, Pos: t.pos}
+}
+
+// scan reads the next token, in the form that the parser uses.
+func (l *Lexer) scan() token {
+	src, start := l.src, l.pos
+	for start < len(src) && charClass[src[start]]&classSpace != 0 {
+		start++
+	}
+	if start+1 < len(src) && isComment(src[start], src[start+1]) {
+		l.pos = start
+		l.skipTrivia()
+		start = l.pos
+	}
+	l.pos = start
+	if start >= len(src) {
+		return l.tok(TokenEOF, start)
+	}
+	c := src[start]
 	class := charClass[c]
 	if class&classStart != 0 {
 		if next := l.byteAt(start + 1); next == '\'' || next == '&' {
@@ -48,15 +80,19 @@ func (l *Lexer) Next() Token {
 		return l.scanIdent(start)
 	}
 	if class&classDigit != 0 {
+		l.counts.literals++
 		return l.scanNumber(start)
 	}
 	if class&classOp != 0 {
+		l.counts.operators++
 		return l.scanOperator(start)
 	}
 	switch c {
 	case '\'':
+		l.counts.literals++
 		return l.scanString(start)
 	case '"':
+		l.counts.words++
 		return l.scanQuotedIdent(start)
 	case '$':
 		return l.scanDollar(start)
@@ -70,7 +106,7 @@ func (l *Lexer) Next() Token {
 
 // scanPrefixed reads a token that starts with the letter c before a quote or an
 // ampersand: a string literal or quoted identifier with a prefix, or else a word.
-func (l *Lexer) scanPrefixed(start int, c byte) Token {
+func (l *Lexer) scanPrefixed(start int, c byte) token {
 	switch l.byteAt(start + 1) {
 	case '\'':
 		if isStringPrefix(c) {
@@ -94,19 +130,28 @@ func (l *Lexer) byteAt(i int) byte {
 	return 0
 }
 
+// checkSize returns an error when the input is over the size limit.
+func (l *Lexer) checkSize() error {
+	if len(l.src) <= MaxInputBytes {
+		return nil
+	}
+	return &SyntaxError{Msg: fmt.Sprintf("input of %d bytes exceeds MaxInputBytes (%d)", len(l.src), MaxInputBytes)}
+}
+
 // tokenizeInto scans the entire input, appending tokens to dst (which the
 // caller has pre-sliced to length 0). It returns the grown slice. The internal
 // parse path passes a pooled buffer here to avoid a per-parse backing-array
 // allocation; the buffer must already have passed the MaxInputBytes check.
-func (l *Lexer) tokenizeInto(dst []Token) ([]Token, error) {
-	if len(l.src) > MaxInputBytes {
-		return nil, &SyntaxError{Pos: 0, Msg: fmt.Sprintf("input of %d bytes exceeds MaxInputBytes (%d)", len(l.src), MaxInputBytes)}
+func (l *Lexer) tokenizeInto(dst []token) ([]token, error) {
+	err := l.checkSize()
+	if err != nil {
+		return nil, err
 	}
 	toks := dst
 	for {
-		t := l.Next()
+		t := l.scan()
 		if t.Type == TokenError {
-			return toks, newSyntaxError(l.src, t.Pos, t.Val)
+			return toks, newSyntaxError(l.src, t.pos, l.msg)
 		}
 		toks = append(toks, t)
 		if t.Type == TokenEOF {
@@ -115,8 +160,20 @@ func (l *Lexer) tokenizeInto(dst []Token) ([]Token, error) {
 	}
 }
 
-func (l *Lexer) errTok(pos int, msg string) Token {
-	return Token{Type: TokenError, Val: msg, Pos: pos}
+// tok returns the token from start to the current offset.
+func (l *Lexer) tok(typ TokenType, start int) token {
+	return token{Type: typ, pos: start, end: l.pos}
+}
+
+// errTok returns a TokenError at pos, and keeps its message.
+func (l *Lexer) errTok(pos int, msg string) token {
+	l.msg = msg
+	return token{Type: TokenError, pos: pos, end: pos}
+}
+
+// isComment reports whether the characters c and next start a comment.
+func isComment(c, next byte) bool {
+	return c == '-' && next == '-' || c == '/' && next == '*'
 }
 
 // skipTrivia moves past whitespace and comments.
@@ -167,7 +224,7 @@ func (l *Lexer) skipBlockComment() {
 }
 
 // scanString reads a '...' literal, treating ” as an embedded quote.
-func (l *Lexer) scanString(start int) Token {
+func (l *Lexer) scanString(start int) token {
 	l.pos++ // opening quote
 	for l.pos < len(l.src) {
 		c := l.src[l.pos]
@@ -180,7 +237,7 @@ func (l *Lexer) scanString(start int) Token {
 			if l.continuesString() {
 				continue
 			}
-			return Token{Type: TokenString, Val: l.src[start:l.pos], Pos: start}
+			return l.tok(TokenString, start)
 		}
 		l.pos++
 	}
@@ -219,9 +276,9 @@ func (l *Lexer) continuesString() bool {
 
 // scanUnicode reads U&'...' or U&"..." with its optional UESCAPE 'c', as one
 // token.
-func (l *Lexer) scanUnicode(start int) Token {
+func (l *Lexer) scanUnicode(start int) token {
 	l.pos = start + 2
-	var t Token
+	var t token
 	if l.src[l.pos] == '\'' {
 		t = l.scanString(l.pos)
 	} else {
@@ -242,8 +299,8 @@ func (l *Lexer) scanUnicode(start int) Token {
 		end = l.pos + 3
 	}
 	l.pos = end
-	t.Val, t.Pos = l.src[start:end], start
-	if _, ok := decodeUnicode(splitUnicode(t.Val)); !ok {
+	t.pos, t.end = start, end
+	if _, ok := decodeUnicode(splitUnicode(l.src[start:end])); !ok {
 		return l.errTok(start, "invalid Unicode escape")
 	}
 	return t
@@ -256,7 +313,7 @@ func validUescape(c byte) bool {
 
 // scanPrefixedString reads E'...'/B'...'/X'...'/N'...'. For escape strings (E/e) a
 // backslash escapes the next character, including a quote.
-func (l *Lexer) scanPrefixedString(start int, prefix byte) Token {
+func (l *Lexer) scanPrefixedString(start int, prefix byte) token {
 	escape := prefix == 'e' || prefix == 'E'
 	l.pos = start + 1 // at opening quote
 	l.pos++           // consume opening quote
@@ -275,7 +332,7 @@ func (l *Lexer) scanPrefixedString(start int, prefix byte) Token {
 			if l.continuesString() {
 				continue
 			}
-			return Token{Type: TokenString, Val: l.src[start:l.pos], Pos: start}
+			return l.tok(TokenString, start)
 		}
 		l.pos++
 	}
@@ -283,7 +340,7 @@ func (l *Lexer) scanPrefixedString(start int, prefix byte) Token {
 }
 
 // scanQuotedIdent reads a "..." delimited identifier ("" is an embedded quote).
-func (l *Lexer) scanQuotedIdent(start int) Token {
+func (l *Lexer) scanQuotedIdent(start int) token {
 	l.pos++
 	for l.pos < len(l.src) {
 		c := l.src[l.pos]
@@ -293,7 +350,9 @@ func (l *Lexer) scanQuotedIdent(start int) Token {
 				continue
 			}
 			l.pos++
-			return Token{Type: TokenIdent, Val: l.src[start:l.pos], Pos: start}
+			t := l.tok(TokenIdent, start)
+			t.quoted = true
+			return t
 		}
 		l.pos++
 	}
@@ -302,14 +361,14 @@ func (l *Lexer) scanQuotedIdent(start int) Token {
 
 // scanDollar handles both positional parameters ($1) and dollar-quoted strings
 // ($tag$ body $tag$).
-func (l *Lexer) scanDollar(start int) Token {
+func (l *Lexer) scanDollar(start int) token {
 	p := l.pos + 1
 	if p < len(l.src) && isDigit(l.src[p]) {
 		for p < len(l.src) && isDigit(l.src[p]) {
 			p++
 		}
 		l.pos = p
-		return Token{Type: TokenParam, Val: l.src[start:p], Pos: start}
+		return l.tok(TokenParam, start)
 	}
 	// dollar-quoted: read optional tag up to the closing '$'. A tag is a run of
 	// identifier characters excluding '$' itself.
@@ -327,13 +386,13 @@ func (l *Lexer) scanDollar(start int) Token {
 		return l.errTok(start, "unterminated dollar-quoted string")
 	}
 	l.pos = bodyStart + idx + len(tag)
-	return Token{Type: TokenString, Val: l.src[start:l.pos], Pos: start}
+	return l.tok(TokenString, start)
 }
 
 // scanNumber reads an integer, decimal, or scientific-notation literal, or an
 // integer in base 2, 8 or 16 (0b101, 0o17, 0x1F). An underscore can separate two
 // digits.
-func (l *Lexer) scanNumber(start int) Token {
+func (l *Lexer) scanNumber(start int) token {
 	if l.src[start] == '0' && isBasePrefix(l.byteAt(start+1)) {
 		end := start + 2
 		for isHexDigit(l.byteAt(end)) || (l.byteAt(end) == '_' && isHexDigit(l.byteAt(end+1))) {
@@ -341,7 +400,7 @@ func (l *Lexer) scanNumber(start int) Token {
 		}
 		if end > start+2 {
 			l.pos = end
-			return Token{Type: TokenNumber, Val: l.src[start:end], Pos: start}
+			return l.tok(TokenNumber, start)
 		}
 	}
 	l.skipDigits()
@@ -356,7 +415,7 @@ func (l *Lexer) scanNumber(start int) Token {
 		}
 		l.skipDigits()
 	}
-	return Token{Type: TokenNumber, Val: l.src[start:l.pos], Pos: start}
+	return l.tok(TokenNumber, start)
 }
 
 // isBasePrefix reports whether c after a zero selects base 2, 8 or 16.
@@ -385,7 +444,7 @@ const maxKeywordLen = 9
 
 // scanIdent reads an unquoted identifier and resolves it against the keyword
 // table. Keywords match in any letter case.
-func (l *Lexer) scanIdent(start int) Token {
+func (l *Lexer) scanIdent(start int) token {
 	src, end := l.src, start
 	var seen byte // every class bit in the word
 	for end < len(src) {
@@ -397,47 +456,51 @@ func (l *Lexer) scanIdent(start int) Token {
 		end++
 	}
 	l.pos = end
-	raw := src[start:end]
-	plain := seen&classUpper == 0
-	t := Token{Type: TokenIdent, Val: raw, Pos: start, plain: plain}
-	if len(raw) > maxKeywordLen {
+	t := l.tok(TokenIdent, start)
+	t.plain = seen&classUpper == 0
+	if end-start <= maxKeywordLen && seen&classDigit == 0 {
+		if t.plain {
+			t.kw = lookupKeyword(src[start:end])
+		} else {
+			t.kw = foldedKeyword(src[start:end])
+		}
+	}
+	if t.kw == kwNone {
+		l.counts.words++
 		return t
 	}
-	if plain {
-		t.kw = lookupKeyword(raw)
-	} else {
-		var buf [maxKeywordLen]byte
-		t.kw = lookupKeyword(string(lowerInto(buf[:0], raw)))
-	}
-	if t.kw != kwNone {
-		t.Type = TokenKeyword
-	}
+	l.counts.keyword(t.kw)
+	t.Type = TokenKeyword
 	return t
 }
 
-// lowerInto appends s to dst with ASCII letters in lower case.
-func lowerInto(dst []byte, s string) []byte {
-	for i := range len(s) {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		dst = append(dst, c)
+// foldedKeyword returns the keyword id of the word w, in any letter case. The
+// word has no digits and at most maxKeywordLen bytes.
+func foldedKeyword(w string) keyword {
+	// The bit 0x20 makes an ASCII letter lower case. It cannot make any other
+	// byte of a word into a letter.
+	var buf [maxKeywordLen]byte
+	for i := range min(len(w), len(buf)) {
+		buf[i] = w[i] | 0x20
 	}
-	return dst
+	return lookupKeyword(buf[:len(w)])
 }
 
 // scanPunct reads a punctuation token: a character that is not a letter, a
 // digit, a quote or an operator character.
-func (l *Lexer) scanPunct(start int, c byte) Token {
+func (l *Lexer) scanPunct(start int, c byte) token {
 	var typ TokenType
 	n := 1
 	switch c {
 	case ',':
+		l.counts.comma()
 		typ = TokenComma
 	case ';':
 		typ = TokenSemicolon
 	case '(':
+		if start > 0 && charClass[l.src[start-1]]&classWord != 0 {
+			l.counts.calls++
+		}
 		typ = TokenLParen
 	case ')':
 		typ = TokenRParen
@@ -446,6 +509,7 @@ func (l *Lexer) scanPunct(start int, c byte) Token {
 	case ']':
 		typ = TokenRBracket
 	case '.':
+		l.counts.dots++
 		typ = TokenDot
 	case ':':
 		typ = TokenColon
@@ -459,7 +523,7 @@ func (l *Lexer) scanPunct(start int, c byte) Token {
 		return l.errTok(start, "unexpected character "+string(c))
 	}
 	l.pos = start + n
-	return Token{Type: typ, Val: l.src[start:l.pos], Pos: start}
+	return l.tok(typ, start)
 }
 
 // scanOperator reads an operator. It follows PostgreSQL: a maximal run of
@@ -468,14 +532,18 @@ func (l *Lexer) scanPunct(start int, c byte) Token {
 // fixed precedence); every other run — JSON/array, bitwise, regex, and geometric
 // operators (-> ->> #> @> <@ ?| << >> ~* !~ <<| &< <-> ...) — becomes a TokenOp
 // carrying the operator text.
-func (l *Lexer) scanOperator(start int) Token {
+func (l *Lexer) scanOperator(start int) token {
 	end := start + 1
 	for end < len(l.src) && isOpChar(l.src[end]) {
 		end++
 	}
+	if end == start+1 {
+		l.pos = end
+		return l.tok(operatorType(l.src[start:end]), start)
+	}
 	run := operatorRun(l.src[start:end])
 	l.pos = start + len(run)
-	return Token{Type: operatorType(run), Val: run, Pos: start}
+	return l.tok(operatorType(run), start)
 }
 
 // operatorRun cuts a run of operator characters to one operator, as PostgreSQL
@@ -483,9 +551,6 @@ func (l *Lexer) scanOperator(start int) Token {
 // in + or - only when it also has one of the characters ~ ! @ # % ^ & | ` ?, so
 // that a=-1 is a = -1.
 func operatorRun(run string) string {
-	if len(run) == 1 {
-		return run
-	}
 	for i := 1; i+1 < len(run); i++ {
 		if (run[i] == '-' && run[i+1] == '-') || (run[i] == '/' && run[i+1] == '*') {
 			run = run[:i]

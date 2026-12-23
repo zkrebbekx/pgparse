@@ -3,6 +3,8 @@ package pgparse
 import (
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -125,5 +127,22 @@ func BenchmarkTPCHWalk(b *testing.B) {
 		for _, s := range stmts {
 			Walk(s, func(Node) bool { return true })
 		}
+	}
+}
+
+// BenchmarkScript parses a long script of DDL that becomes RawStmt. The time for
+// each statement must not depend on the length of the script.
+func BenchmarkScript(b *testing.B) {
+	const pair = "ALTER TABLE public.accounts OWNER TO admin;\nCREATE TABLE p (id int) PARTITION BY RANGE (id);\n"
+	for _, n := range []int{100, 10000} {
+		sql := strings.Repeat(pair, n/2)
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := Parse(sql); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

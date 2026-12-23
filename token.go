@@ -49,11 +49,20 @@ const (
 // Token is a single lexical unit. Val aliases the source string (no copy), so a
 // Token costs no heap allocation beyond the slice header.
 type Token struct {
-	Val   string // exact source text of the token
-	Pos   int    // byte offset into the source
-	Type  TokenType
-	kw    keyword // non-zero when Type == TokenKeyword
-	plain bool    // a word with no quotes and no upper-case letters
+	Val  string // exact source text of the token
+	Pos  int    // byte offset into the source
+	Type TokenType
+}
+
+// token is the form of a Token that the parser uses. It holds offsets in place
+// of the text, so a token buffer has no pointers: the garbage collector does not
+// scan it, and a store to it needs no write barrier.
+type token struct {
+	pos, end int // the byte range in the source
+	Type     TokenType
+	kw       keyword // non-zero when Type == TokenKeyword
+	plain    bool    // a word with no quotes and no upper-case letters
+	quoted   bool    // an identifier in double quotes
 }
 
 // keyword is an interned SQL keyword id. Zero means "not a keyword".
@@ -134,8 +143,8 @@ const (
 
 // lookupKeyword returns the keyword id for a lowercase identifier, or kwNone.
 // The switch compiles to a search over constant strings and allocates nothing.
-func lookupKeyword(lower string) keyword { //nolint:funlen // A flat table with one case for each keyword.
-	switch lower {
+func lookupKeyword[T string | []byte](lower T) keyword { //nolint:funlen // A flat table with one case for each keyword.
+	switch string(lower) {
 	case "select":
 		return kwSelect
 	case "from":

@@ -195,14 +195,14 @@ func (d *deparser) writeString(l *Literal) {
 				d.b = append(d.b, c)
 			}
 		}
-		d.ws("'")
+		d.char('\'')
 		return
 	case StringBit:
-		d.ws("B")
+		d.char('B')
 	case StringHex:
-		d.ws("X")
+		d.char('X')
 	}
-	d.ws("'")
+	d.char('\'')
 	d.ws(strings.ReplaceAll(l.Val, "'", "''"))
-	d.ws("'")
+	d.char('\'')
 }
