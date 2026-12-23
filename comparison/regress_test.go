@@ -2,8 +2,6 @@ package comparison
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -16,52 +14,30 @@ import (
 // PostgreSQL regression-test SQL corpus — the same body of SQL that libpg_query
 // (and therefore pg_query_go) is validated against.
 //
-// Method: each file is split into statements with pg_query_go's scanner. A
-// statement counts only if pg_query_go — the real PostgreSQL parser — accepts
-// it, which filters out psql meta-commands and the suite's deliberately-invalid
-// statements. The score is the fraction of those genuinely-valid statements each
+// Method: loadRegress gives the statements that pg_query_go accepts. The score is the fraction of those genuinely-valid statements each
 // pure-Go parser also accepts.
 func TestRegressCompleteness(t *testing.T) {
-	files, err := filepath.Glob("testdata/regress/*.sql")
-	if err != nil || len(files) == 0 {
-		t.Skipf("no regression corpus: %v", err)
-	}
-	slices.Sort(files)
-
-	type tally struct{ total, pp, gx int }
+	type tally struct{ total, pp, raw, gx int }
 	per := map[string]*tally{}
 	overall := &tally{}
 
-	for _, file := range files {
-		raw, err := os.ReadFile(filepath.Clean(file))
-		if err != nil {
-			t.Fatal(err)
-		}
-		stmts, err := pgquery.SplitWithScanner(string(raw), true)
-		if err != nil {
-			t.Logf("split %s: %v", filepath.Base(file), err)
-			continue
-		}
-		ty := &tally{}
-		for _, stmt := range stmts {
-			s := strings.TrimSpace(stmt)
-			if s == "" || strings.HasPrefix(s, "\\") {
-				continue // empty or psql meta-command
-			}
-			if !safeParse(pgParse, s) {
-				continue // not valid PostgreSQL (intentional error, psql var, ...)
-			}
-			ty.total++
+	for _, file := range loadRegress(t) {
+		ty := &tally{total: len(file.stmts)}
+		for _, s := range file.stmts {
 			if safeParse(ppParse, s) {
 				ty.pp++
+				if !ppFullyParsed(s) {
+					ty.raw++
+				}
 			}
 			if safeParse(gosParse, s) {
 				ty.gx++
 			}
 		}
-		per[filepath.Base(file)] = ty
+		per[file.name] = ty
 		overall.total += ty.total
 		overall.pp += ty.pp
+		overall.raw += ty.raw
 		overall.gx += ty.gx
 	}
 
@@ -89,7 +65,8 @@ func TestRegressCompleteness(t *testing.T) {
 		"TOTAL", overall.total, overall.pp, pct(overall.pp, overall.total),
 		overall.gx, pct(overall.gx, overall.total))
 
-	fmt.Printf("regress completeness over %d valid statements: pgparse=%.1f%% gosqlx=%.1f%%\n",
+	t.Logf("pgparse keeps %d of the accepted statements as a RawStmt", overall.raw)
+	fmt.Printf("regress completeness over %d valid statements: pgparse=%.2f%% gosqlx=%.1f%%\n",
 		overall.total, pct(overall.pp, overall.total), pct(overall.gx, overall.total))
 }
 
@@ -98,28 +75,12 @@ func TestRegressCompleteness(t *testing.T) {
 // real-world input across the whole supported grammar (not just TPC-H).
 func loadRegressShared(tb testing.TB) []string {
 	tb.Helper()
-	files, err := filepath.Glob("testdata/regress/*.sql")
-	if err != nil || len(files) == 0 {
-		tb.Skipf("no regression corpus: %v", err)
-	}
 	var shared []string
-	for _, file := range files {
-		raw, err := os.ReadFile(filepath.Clean(file))
-		if err != nil {
-			tb.Fatal(err)
-		}
-		stmts, err := pgquery.SplitWithScanner(string(raw), true)
-		if err != nil {
-			continue
-		}
-		for _, stmt := range stmts {
-			s := strings.TrimSpace(stmt)
-			if s == "" || strings.HasPrefix(s, "\\") {
-				continue
-			}
+	for _, file := range loadRegress(tb) {
+		for _, s := range file.stmts {
 			// Only statements pgparse FULLY parses (not RawStmt) are benchmarked,
 			// so the latency comparison reflects real parsing work on both sides.
-			if safeParse(pgParse, s) && ppFullyParsed(s) {
+			if ppFullyParsed(s) {
 				shared = append(shared, s)
 			}
 		}

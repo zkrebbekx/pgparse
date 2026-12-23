@@ -132,6 +132,9 @@ func (d *deparser) createIndex(s *CreateIndexStmt) {
 		d.ws("UNIQUE ")
 	}
 	d.ws("INDEX ")
+	if s.Concurrently {
+		d.ws("CONCURRENTLY ")
+	}
 	if s.IfNotExists {
 		d.ws("IF NOT EXISTS ")
 	}

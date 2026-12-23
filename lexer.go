@@ -42,9 +42,8 @@ func (l *Lexer) Next() Token {
 	c := l.src[start]
 	class := charClass[c]
 	if class&classStart != 0 {
-		if l.byteAt(start+1) == '\'' && isStringPrefix(c) {
-			// Prefixed string literal: E'...' (escape), B'...' (bit), X'...' (hex).
-			return l.scanPrefixedString(start, c)
+		if next := l.byteAt(start + 1); next == '\'' || next == '&' {
+			return l.scanPrefixed(start, c)
 		}
 		return l.scanIdent(start)
 	}
@@ -67,6 +66,24 @@ func (l *Lexer) Next() Token {
 		}
 	}
 	return l.scanPunct(start, c)
+}
+
+// scanPrefixed reads a token that starts with the letter c before a quote or an
+// ampersand: a string literal or quoted identifier with a prefix, or else a word.
+func (l *Lexer) scanPrefixed(start int, c byte) Token {
+	switch l.byteAt(start + 1) {
+	case '\'':
+		if isStringPrefix(c) {
+			// Prefixed string literal: E'...' (escape), B'...' (bit), X'...' (hex),
+			// N'...' (national).
+			return l.scanPrefixedString(start, c)
+		}
+	case '&':
+		if q := l.byteAt(start + 2); (c == 'U' || c == 'u') && (q == '\'' || q == '"') {
+			return l.scanUnicode(start)
+		}
+	}
+	return l.scanIdent(start)
 }
 
 // byteAt returns the source byte at i, or 0 past the end.
@@ -160,6 +177,9 @@ func (l *Lexer) scanString(start int) Token {
 				continue
 			}
 			l.pos++
+			if l.continuesString() {
+				continue
+			}
 			return Token{Type: TokenString, Val: l.src[start:l.pos], Pos: start}
 		}
 		l.pos++
@@ -167,7 +187,74 @@ func (l *Lexer) scanString(start int) Token {
 	return l.errTok(start, "unterminated string literal")
 }
 
-// scanPrefixedString reads E'...'/B'...'/X'...'. For escape strings (E/e) a
+// continuesString reports whether the string literal that ends here continues on
+// another line: only whitespace with a newline separates it from the next
+// quote. It then moves past that quote.
+func (l *Lexer) continuesString() bool {
+	src, end := l.src, l.pos
+	if end >= len(src) || (charClass[src[end]]&classSpace == 0 && src[end] != '-') {
+		return false
+	}
+	for end < len(src) {
+		switch {
+		case charClass[src[end]]&classSpace != 0:
+			end++
+			continue
+		case src[end] == '-' && end+1 < len(src) && src[end+1] == '-':
+			n := strings.IndexByte(src[end:], '\n')
+			if n < 0 {
+				return false
+			}
+			end += n
+			continue
+		}
+		break
+	}
+	if end >= len(src) || src[end] != '\'' || !strings.ContainsAny(src[l.pos:end], "\r\n") {
+		return false
+	}
+	l.pos = end + 1
+	return true
+}
+
+// scanUnicode reads U&'...' or U&"..." with its optional UESCAPE 'c', as one
+// token.
+func (l *Lexer) scanUnicode(start int) Token {
+	l.pos = start + 2
+	var t Token
+	if l.src[l.pos] == '\'' {
+		t = l.scanString(l.pos)
+	} else {
+		t = l.scanQuotedIdent(l.pos)
+	}
+	if t.Type == TokenError {
+		return t
+	}
+	end := l.pos
+	l.skipTrivia()
+	const word = "uescape"
+	if i := l.pos; i+len(word) <= len(l.src) && wordEqual(l.src[i:i+len(word)], word) {
+		l.pos += len(word)
+		l.skipTrivia()
+		if i = l.pos; l.byteAt(i) != '\'' || l.byteAt(i+2) != '\'' || !validUescape(l.src[i+1]) {
+			return l.errTok(i, "invalid Unicode escape character")
+		}
+		end = l.pos + 3
+	}
+	l.pos = end
+	t.Val, t.Pos = l.src[start:end], start
+	if _, ok := decodeUnicode(splitUnicode(t.Val)); !ok {
+		return l.errTok(start, "invalid Unicode escape")
+	}
+	return t
+}
+
+// validUescape reports whether c can be the escape character of a U& literal.
+func validUescape(c byte) bool {
+	return !isHexDigit(c) && c != '+' && c != '\'' && c != '"' && charClass[c]&classSpace == 0
+}
+
+// scanPrefixedString reads E'...'/B'...'/X'...'/N'...'. For escape strings (E/e) a
 // backslash escapes the next character, including a quote.
 func (l *Lexer) scanPrefixedString(start int, prefix byte) Token {
 	escape := prefix == 'e' || prefix == 'E'
@@ -185,6 +272,9 @@ func (l *Lexer) scanPrefixedString(start int, prefix byte) Token {
 				continue
 			}
 			l.pos++
+			if l.continuesString() {
+				continue
+			}
 			return Token{Type: TokenString, Val: l.src[start:l.pos], Pos: start}
 		}
 		l.pos++
@@ -240,27 +330,53 @@ func (l *Lexer) scanDollar(start int) Token {
 	return Token{Type: TokenString, Val: l.src[start:l.pos], Pos: start}
 }
 
-// scanNumber reads an integer, decimal, or scientific-notation literal.
+// scanNumber reads an integer, decimal, or scientific-notation literal, or an
+// integer in base 2, 8 or 16 (0b101, 0o17, 0x1F). An underscore can separate two
+// digits.
 func (l *Lexer) scanNumber(start int) Token {
-	for l.pos < len(l.src) && isDigit(l.src[l.pos]) {
-		l.pos++
-	}
-	if l.pos < len(l.src) && l.src[l.pos] == '.' {
-		l.pos++
-		for l.pos < len(l.src) && isDigit(l.src[l.pos]) {
-			l.pos++
+	if l.src[start] == '0' && isBasePrefix(l.byteAt(start+1)) {
+		end := start + 2
+		for isHexDigit(l.byteAt(end)) || (l.byteAt(end) == '_' && isHexDigit(l.byteAt(end+1))) {
+			end++
+		}
+		if end > start+2 {
+			l.pos = end
+			return Token{Type: TokenNumber, Val: l.src[start:end], Pos: start}
 		}
 	}
-	if l.pos < len(l.src) && (l.src[l.pos] == 'e' || l.src[l.pos] == 'E') {
+	l.skipDigits()
+	if l.byteAt(l.pos) == '.' {
 		l.pos++
-		if l.pos < len(l.src) && (l.src[l.pos] == '+' || l.src[l.pos] == '-') {
+		l.skipDigits()
+	}
+	if c := l.byteAt(l.pos); c == 'e' || c == 'E' {
+		l.pos++
+		if c = l.byteAt(l.pos); c == '+' || c == '-' {
 			l.pos++
 		}
-		for l.pos < len(l.src) && isDigit(l.src[l.pos]) {
-			l.pos++
-		}
+		l.skipDigits()
 	}
 	return Token{Type: TokenNumber, Val: l.src[start:l.pos], Pos: start}
+}
+
+// isBasePrefix reports whether c after a zero selects base 2, 8 or 16.
+func isBasePrefix(c byte) bool {
+	switch c {
+	case 'x', 'X', 'o', 'O', 'b', 'B':
+		return true
+	}
+	return false
+}
+
+// skipDigits moves past decimal digits, and past an underscore between two of
+// them.
+func (l *Lexer) skipDigits() {
+	src, pos := l.src, l.pos
+	for pos < len(src) && (isDigit(src[pos]) ||
+		(src[pos] == '_' && pos > 0 && isDigit(src[pos-1]) && pos+1 < len(src) && isDigit(src[pos+1]))) {
+		pos++
+	}
+	l.pos = pos
 }
 
 // maxKeywordLen is the length of the longest keyword, "partition",
@@ -333,8 +449,11 @@ func (l *Lexer) scanPunct(start int, c byte) Token {
 		typ = TokenDot
 	case ':':
 		typ = TokenColon
-		if l.byteAt(start+1) == ':' {
+		switch l.byteAt(start + 1) {
+		case ':':
 			typ, n = TokenCast, 2
+		case '=':
+			typ, n = TokenAssign, 2
 		}
 	default:
 		return l.errTok(start, "unexpected character "+string(c))
@@ -354,9 +473,32 @@ func (l *Lexer) scanOperator(start int) Token {
 	for end < len(l.src) && isOpChar(l.src[end]) {
 		end++
 	}
-	run := l.src[start:end]
-	l.pos = end
+	run := operatorRun(l.src[start:end])
+	l.pos = start + len(run)
 	return Token{Type: operatorType(run), Val: run, Pos: start}
+}
+
+// operatorRun cuts a run of operator characters to one operator, as PostgreSQL
+// does. A comment ends an operator. An operator of more than one character ends
+// in + or - only when it also has one of the characters ~ ! @ # % ^ & | ` ?, so
+// that a=-1 is a = -1.
+func operatorRun(run string) string {
+	if len(run) == 1 {
+		return run
+	}
+	for i := 1; i+1 < len(run); i++ {
+		if (run[i] == '-' && run[i+1] == '-') || (run[i] == '/' && run[i+1] == '*') {
+			run = run[:i]
+			break
+		}
+	}
+	if strings.ContainsAny(run, "~!@#%^&|`?") {
+		return run
+	}
+	for len(run) > 1 && (run[len(run)-1] == '+' || run[len(run)-1] == '-') {
+		run = run[:len(run)-1]
+	}
+	return run
 }
 
 // operatorType returns the token type of a run of operator characters: a
@@ -440,10 +582,11 @@ func isIdentStart(c byte) bool { return charClass[c]&classStart != 0 }
 func isDollarTagChar(c byte) bool { return isIdentStart(c) || isDigit(c) }
 
 // isStringPrefix reports whether c introduces a prefixed string literal when
-// immediately followed by a quote: E/e (escape), B/b (bit), X/x (hex).
+// immediately followed by a quote: E/e (escape), B/b (bit), X/x (hex), N/n
+// (national).
 func isStringPrefix(c byte) bool {
 	switch c {
-	case 'e', 'E', 'b', 'B', 'x', 'X':
+	case 'e', 'E', 'b', 'B', 'x', 'X', 'n', 'N':
 		return true
 	}
 	return false

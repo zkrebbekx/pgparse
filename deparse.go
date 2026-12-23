@@ -99,7 +99,12 @@ func (d *deparser) with(ctes []*CTE) {
 			d.identList(c.Columns)
 			d.ws(")")
 		}
-		d.ws(" AS (")
+		d.ws(" AS ")
+		if c.Materialized != "" {
+			d.ws(c.Materialized)
+			d.ws(" ")
+		}
+		d.ws("(")
 		d.node(c.Stmt)
 		d.ws(")")
 		if c.Aux != "" {
@@ -157,32 +162,37 @@ func (d *deparser) setOp(s *SelectStmt) {
 
 // selectCore renders SELECT ... up to and including the WINDOW clause.
 func (d *deparser) selectCore(s *SelectStmt) {
-	d.ws("SELECT ")
+	d.ws("SELECT")
 	if s.Distinct {
-		d.ws("DISTINCT ")
+		d.ws(" DISTINCT")
 		if len(s.DistinctOn) > 0 {
-			d.ws("ON (")
+			d.ws(" ON (")
 			d.exprList(s.DistinctOn)
-			d.ws(") ")
+			d.ws(")")
 		}
+	}
+	if len(s.Columns) > 0 {
+		d.ws(" ")
 	}
 	d.selectItems(s.Columns)
 	if s.Into != nil {
 		d.ws(" INTO ")
+		switch s.IntoKind {
+		case IntoPermanent:
+		case IntoTemporary:
+			d.ws("TEMPORARY ")
+		case IntoUnlogged:
+			d.ws("UNLOGGED ")
+		}
 		d.tableName(s.Into)
 	}
-	if len(s.From) > 0 {
-		d.ws(" FROM ")
-		for i, t := range s.From {
-			if i > 0 {
-				d.ws(", ")
-			}
-			d.table(t)
-		}
-	}
+	d.tableList(" FROM ", s.From)
 	d.clause(" WHERE ", s.Where)
 	if len(s.GroupBy) > 0 {
 		d.ws(" GROUP BY ")
+		if s.GroupDistinct {
+			d.ws("DISTINCT ")
+		}
 		d.exprList(s.GroupBy)
 	}
 	d.clause(" HAVING ", s.Having)
@@ -199,6 +209,17 @@ func (d *deparser) selectCore(s *SelectStmt) {
 	}
 }
 
+// tableList renders keyword and the tables, or nothing when there are none.
+func (d *deparser) tableList(keyword string, tables []TableExpr) {
+	for i, t := range tables {
+		if i > 0 {
+			keyword = ", "
+		}
+		d.ws(keyword)
+		d.table(t)
+	}
+}
+
 // clause renders keyword and e, or nothing when e is nil.
 func (d *deparser) clause(keyword string, e Expr) {
 	if e != nil {
@@ -208,11 +229,12 @@ func (d *deparser) clause(keyword string, e Expr) {
 }
 
 // setOperand renders one operand of a set operation, wrapping it in parentheses
-// when it is itself a set operation or carries a trailing ORDER BY/LIMIT/OFFSET.
+// when it is itself a set operation, has a WITH clause or carries a trailing
+// ORDER BY/LIMIT/OFFSET/FOR UPDATE.
 // Without this, the flat output would re-parse to a differently-grouped tree
 // (set-operator precedence and left-associativity would regroup the operands).
 func (d *deparser) setOperand(s *SelectStmt) {
-	if s.SetOp != SetOpNone || len(s.OrderBy) > 0 || s.Limit != nil || s.Offset != nil {
+	if s.SetOp != SetOpNone || len(s.With) > 0 || len(s.OrderBy) > 0 || s.Limit != nil || s.Offset != nil || len(s.Locking) > 0 {
 		d.ws("(")
 		d.selectStmt(s)
 		d.ws(")")
@@ -226,13 +248,21 @@ func (d *deparser) tail(s *SelectStmt) {
 		d.ws(" ORDER BY ")
 		d.orderList(s.OrderBy)
 	}
-	if s.Limit != nil {
-		d.ws(" LIMIT ")
-		d.expr(s.Limit)
+	if !s.WithTies {
+		d.clause(" LIMIT ", s.Limit)
 	}
-	if s.Offset != nil {
-		d.ws(" OFFSET ")
-		d.expr(s.Offset)
+	d.clause(" OFFSET ", s.Offset)
+	if s.WithTies && s.Limit != nil {
+		d.ws(" FETCH FIRST ")
+		// The count is a constant, or an expression in parentheses.
+		if _, ok := s.Limit.(*Literal); ok {
+			d.expr(s.Limit)
+		} else {
+			d.ws("(")
+			d.expr(unparen(s.Limit))
+			d.ws(")")
+		}
+		d.ws(" ROWS WITH TIES")
 	}
 	for _, lc := range s.Locking {
 		d.ws(" FOR ")
@@ -246,6 +276,43 @@ func (d *deparser) tail(s *SelectStmt) {
 			d.ws(lc.Wait)
 		}
 	}
+}
+
+// unparen returns e without its outer parentheses.
+func unparen(e Expr) Expr {
+	for {
+		x, ok := e.(*ParenExpr)
+		if !ok {
+			return e
+		}
+		e = x.Expr
+	}
+}
+
+// returning renders the RETURNING clause of a data-modifying statement.
+func (d *deparser) returning(items []SelectItem, names ReturningAliases) {
+	if len(items) == 0 {
+		return
+	}
+	d.ws(" RETURNING ")
+	switch {
+	case names.Old != "" && names.New != "":
+		d.ws("WITH (OLD AS " + quoteIdent(names.Old) + ", NEW AS " + quoteIdent(names.New) + ") ")
+	case names.Old != "":
+		d.ws("WITH (OLD AS " + quoteIdent(names.Old) + ") ")
+	case names.New != "":
+		d.ws("WITH (NEW AS " + quoteIdent(names.New) + ") ")
+	}
+	d.selectItems(items)
+}
+
+// target renders the target table of a data-modifying statement.
+func (d *deparser) target(t *TableName) {
+	if t.Only {
+		d.ws("ONLY ")
+	}
+	d.tableName(t)
+	d.alias(t.Alias, nil)
 }
 
 func (d *deparser) selectItems(items []SelectItem) {
@@ -268,11 +335,16 @@ func (d *deparser) selectItems(items []SelectItem) {
 func (d *deparser) insert(s *InsertStmt) {
 	d.with(s.With)
 	d.ws("INSERT INTO ")
-	d.tableName(s.Table)
+	d.target(s.Table)
 	if len(s.Columns) > 0 {
 		d.ws(" (")
 		d.targetList(s.Columns)
 		d.ws(")")
+	}
+	if s.Overriding != "" {
+		d.ws(" OVERRIDING ")
+		d.ws(s.Overriding)
+		d.ws(" VALUE")
 	}
 	switch {
 	case s.DefaultValues:
@@ -294,10 +366,7 @@ func (d *deparser) insert(s *InsertStmt) {
 	if s.OnConflict != nil {
 		d.onConflict(s.OnConflict)
 	}
-	if len(s.Returning) > 0 {
-		d.ws(" RETURNING ")
-		d.selectItems(s.Returning)
-	}
+	d.returning(s.Returning, s.ReturningAliases)
 }
 
 func (d *deparser) onConflict(oc *OnConflict) {
@@ -329,49 +398,27 @@ func (d *deparser) onConflict(oc *OnConflict) {
 func (d *deparser) update(s *UpdateStmt) {
 	d.with(s.With)
 	d.ws("UPDATE ")
-	d.tableName(s.Table)
+	d.target(s.Table)
 	d.ws(" SET ")
 	d.assignments(s.Set)
-	if len(s.From) > 0 {
-		d.ws(" FROM ")
-		for i, t := range s.From {
-			if i > 0 {
-				d.ws(", ")
-			}
-			d.table(t)
-		}
-	}
+	d.tableList(" FROM ", s.From)
 	if s.Where != nil {
 		d.ws(" WHERE ")
 		d.expr(s.Where)
 	}
-	if len(s.Returning) > 0 {
-		d.ws(" RETURNING ")
-		d.selectItems(s.Returning)
-	}
+	d.returning(s.Returning, s.ReturningAliases)
 }
 
 func (d *deparser) del(s *DeleteStmt) {
 	d.with(s.With)
 	d.ws("DELETE FROM ")
-	d.tableName(s.Table)
-	if len(s.Using) > 0 {
-		d.ws(" USING ")
-		for i, t := range s.Using {
-			if i > 0 {
-				d.ws(", ")
-			}
-			d.table(t)
-		}
-	}
+	d.target(s.Table)
+	d.tableList(" USING ", s.Using)
 	if s.Where != nil {
 		d.ws(" WHERE ")
 		d.expr(s.Where)
 	}
-	if len(s.Returning) > 0 {
-		d.ws(" RETURNING ")
-		d.selectItems(s.Returning)
-	}
+	d.returning(s.Returning, s.ReturningAliases)
 }
 
 func (d *deparser) assignments(as []Assignment) {
@@ -382,13 +429,14 @@ func (d *deparser) assignments(as []Assignment) {
 		if len(a.Columns) > 0 {
 			d.ws("(")
 			d.identList(a.Columns)
-			d.ws(") = (")
+			d.ws(") = ")
 			if len(a.Values) > 0 {
+				d.ws("(")
 				d.exprList(a.Values)
+				d.ws(")")
 			} else if a.Value != nil {
 				d.expr(a.Value)
 			}
-			d.ws(")")
 			continue
 		}
 		if a.Target != nil {
@@ -408,8 +456,14 @@ func (d *deparser) assignments(as []Assignment) {
 func (d *deparser) table(t TableExpr) {
 	switch x := t.(type) {
 	case *TableName:
+		if x.Only {
+			d.ws("ONLY ")
+		}
 		d.tableName(x)
 		d.alias(x.Alias, x.ColumnAliases)
+		if x.Sample != nil {
+			d.sample(x.Sample)
+		}
 	case *SubqueryTable:
 		if x.Lateral {
 			d.ws("LATERAL ")
@@ -425,12 +479,50 @@ func (d *deparser) table(t TableExpr) {
 	}
 }
 
+// sample renders a TABLESAMPLE clause.
+func (d *deparser) sample(ts *TableSample) {
+	d.ws(" TABLESAMPLE ")
+	if ts.Schema != "" {
+		d.ws(quoteIdent(ts.Schema))
+		d.ws(".")
+	}
+	d.ws(quoteIdent(ts.Method))
+	d.ws(" (")
+	d.exprList(ts.Args)
+	d.ws(")")
+	if ts.Seed != nil {
+		d.ws(" REPEATABLE (")
+		d.expr(ts.Seed)
+		d.ws(")")
+	}
+}
+
+// rowsFrom renders ROWS FROM (f() [AS (defs)], ...).
+func (d *deparser) rowsFrom(list []*FuncTable) {
+	d.ws("ROWS FROM (")
+	for i, ft := range list {
+		if i > 0 {
+			d.ws(", ")
+		}
+		d.expr(ft.Func)
+		if ft.ColumnsText != "" {
+			d.ws(" AS ")
+			d.ws(ft.ColumnsText)
+		}
+	}
+	d.ws(")")
+}
+
 // funcTable renders a set-returning function as a FROM item.
 func (d *deparser) funcTable(x *FuncTable) {
 	if x.Lateral {
 		d.ws("LATERAL ")
 	}
-	d.expr(x.Func)
+	if len(x.RowsFrom) > 0 {
+		d.rowsFrom(x.RowsFrom)
+	} else {
+		d.expr(x.Func)
+	}
 	if x.Ordinality {
 		d.ws(" WITH ORDINALITY")
 	}
@@ -465,7 +557,34 @@ func (d *deparser) alias(alias string, cols []string) {
 	}
 }
 
+// join renders a join, in parentheses when it has Paren.
 func (d *deparser) join(j *JoinExpr) {
+	if !j.Paren {
+		d.joinBody(j, j.Alias)
+		return
+	}
+	d.ws("(")
+	d.joinBody(j, j.UsingAlias)
+	d.ws(")")
+	d.alias(j.Alias, j.Columns)
+}
+
+// joinRight renders the right side of the join j. A join there needs
+// parentheses when j has no condition to end it.
+func (d *deparser) joinRight(j *JoinExpr) {
+	r, ok := j.Right.(*JoinExpr)
+	if ok && !r.Paren && (j.Kind == JoinCross || j.Natural) {
+		d.ws("(")
+		d.join(r)
+		d.ws(")")
+		return
+	}
+	d.table(j.Right)
+}
+
+// joinBody renders left JOIN right and the condition of the join, with the alias
+// of its USING clause.
+func (d *deparser) joinBody(j *JoinExpr, alias string) {
 	d.table(j.Left)
 	if j.Natural {
 		d.ws(" NATURAL")
@@ -482,7 +601,7 @@ func (d *deparser) join(j *JoinExpr) {
 	case JoinCross:
 		d.ws(" CROSS JOIN ")
 	}
-	d.table(j.Right)
+	d.joinRight(j)
 	if j.On != nil {
 		d.ws(" ON ")
 		d.expr(j.On)
@@ -492,13 +611,14 @@ func (d *deparser) join(j *JoinExpr) {
 		d.identList(j.Using)
 		d.ws(")")
 	}
-	if j.Alias != "" {
-		d.ws(" AS ")
-		d.ws(quoteIdent(j.Alias))
-	}
+	d.alias(alias, nil)
 }
 
 func (d *deparser) tableName(t *TableName) {
+	if t.Catalog != "" {
+		d.ws(quoteIdent(t.Catalog))
+		d.ws(".")
+	}
 	if t.Schema != "" {
 		d.ws(quoteIdent(t.Schema))
 		d.ws(".")
@@ -531,16 +651,19 @@ func (d *deparser) expr(e Expr) { //nolint:funlen // See above.
 		d.expr(x.Right)
 	case *UnaryExpr:
 		d.unary(x)
+	case *PostfixExpr:
+		d.expr(x.Operand)
+		d.ws(" ")
+		d.ws(x.Op)
+	case *CurrentOfExpr:
+		d.ws("CURRENT OF ")
+		d.ws(quoteIdent(x.Cursor))
 	case *FuncCall:
 		d.funcCall(x)
 	case *CaseExpr:
 		d.caseExpr(x)
 	case *CastExpr:
-		d.ws("CAST(")
-		d.expr(x.Expr)
-		d.ws(" AS ")
-		d.ws(x.Type)
-		d.ws(")")
+		d.cast(x)
 	case *InExpr:
 		d.in(x)
 	case *BetweenExpr:
@@ -549,6 +672,9 @@ func (d *deparser) expr(e Expr) { //nolint:funlen // See above.
 			d.ws(" NOT")
 		}
 		d.ws(" BETWEEN ")
+		if x.Symmetric {
+			d.ws("SYMMETRIC ")
+		}
 		d.expr(x.Low)
 		d.ws(" AND ")
 		d.expr(x.High)
@@ -604,6 +730,22 @@ func (d *deparser) expr(e Expr) { //nolint:funlen // See above.
 	}
 }
 
+// cast renders CAST(expr AS type). A typed literal keeps its form when the cast
+// would shorten the text: bit '101' is not CAST('101' AS bit).
+func (d *deparser) cast(x *CastExpr) {
+	if x.Prefix && fixedLength(x.Type) {
+		d.ws(x.Type)
+		d.ws(" ")
+		d.expr(x.Expr)
+		return
+	}
+	d.ws("CAST(")
+	d.expr(x.Expr)
+	d.ws(" AS ")
+	d.ws(x.Type)
+	d.ws(")")
+}
+
 // ident renders an identifier part, or a bare * for a whole-row reference.
 func (d *deparser) ident(p string) {
 	if p == "*" {
@@ -621,6 +763,15 @@ func (d *deparser) subquery(open string, s *SelectStmt) {
 }
 
 func (d *deparser) columnRef(x *ColumnRef) {
+	if len(x.Parts) == 1 {
+		name := x.Parts[0]
+		text := quoteIdent(name)
+		if name == "*" || (len(text) != len(name) && !x.Quoted && valueFunc(name)) {
+			text = name // The function user, not the column "user".
+		}
+		d.ws(text)
+		return
+	}
 	for i, p := range x.Parts {
 		if i > 0 {
 			d.ws(".")
@@ -671,7 +822,7 @@ func (d *deparser) is(x *IsExpr) {
 		} else {
 			d.ws("FALSE")
 		}
-	case LitInt, LitFloat, LitString:
+	case LitInt, LitFloat, LitString, LitDefault:
 		// The parser builds IS only with NULL, TRUE or FALSE.
 	}
 }
@@ -681,12 +832,16 @@ func (d *deparser) like(x *LikeExpr) {
 	if x.Not {
 		d.ws(" NOT")
 	}
-	if x.ILike {
+	switch {
+	case x.ILike:
 		d.ws(" ILIKE ")
-	} else {
+	case x.Similar:
+		d.ws(" SIMILAR TO ")
+	default:
 		d.ws(" LIKE ")
 	}
 	d.expr(x.Pattern)
+	d.clause(" ESCAPE ", x.Escape)
 }
 
 func (d *deparser) subscript(x *SubscriptExpr) {
@@ -737,34 +892,33 @@ func (d *deparser) literal(l *Literal) {
 		d.ws("NULL")
 	case LitBool, LitInt, LitFloat:
 		d.ws(l.Val)
+	case LitDefault:
+		d.ws("DEFAULT")
 	case LitString:
-		d.ws("'")
-		d.ws(strings.ReplaceAll(l.Val, "'", "''"))
-		d.ws("'")
+		d.writeString(l)
 	}
 }
 
 func (d *deparser) funcCall(f *FuncCall) {
-	if f.Schema == "" && !f.Star && isSpecialFunc(f.Name) && d.specialFunc(f) {
-		return
-	}
 	if f.Schema != "" {
 		d.ws(quoteIdent(f.Schema))
 		d.ws(".")
 	}
-	d.ws(quoteIdent(f.Name))
+	d.funcName(f)
 	d.ws("(")
-	if f.Star {
+	if f.Schema == "" && !f.Quoted && f.Keywords == nil && defaultKeywords(f) != nil {
+		// A call that the parser did not build.
+		c := *f
+		c.Keywords = defaultKeywords(f)
+		f = &c
+	}
+	switch {
+	case f.Star:
 		d.ws("*")
-	} else {
-		if f.Distinct {
-			d.ws("DISTINCT ")
-		}
-		d.exprList(f.Args)
-		if len(f.OrderBy) > 0 {
-			d.ws(" ORDER BY ")
-			d.orderList(f.OrderBy)
-		}
+	case f.Keywords != nil || f.Subquery != nil:
+		d.keywordArgs(f)
+	default:
+		d.callArgs(f)
 	}
 	d.ws(")")
 	if len(f.WithinGroup) > 0 {
@@ -782,69 +936,42 @@ func (d *deparser) funcCall(f *FuncCall) {
 	}
 }
 
-// specialFunc renders a special-syntax function in its canonical keyword form
-// so that the output re-parses through parseSpecialArgs. It returns false to
-// fall back to the generic rendering when the argument shape is unexpected.
-func (d *deparser) specialFunc(f *FuncCall) bool {
-	switch strings.ToLower(f.Name) {
-	case fnExtract:
-		if len(f.Args) != 2 {
-			return false
-		}
+// funcName renders the name of f. The name of an SQL function with its own
+// syntax has quotes only when the source had them.
+func (d *deparser) funcName(f *FuncCall) {
+	switch {
+	case f.Quoted:
+		d.ws(`"` + f.Name + `"`)
+	case f.Schema == "" && (syntaxFunc(f.Name) || valueFunc(f.Name)):
 		d.ws(f.Name)
-		d.ws("(")
-		if lit, ok := f.Args[0].(*Literal); ok {
-			d.ws(lit.Val) // field name, emitted bare
-		} else {
-			d.expr(f.Args[0])
-		}
-		d.ws(" FROM ")
-		d.expr(f.Args[1])
-		d.ws(")")
-		return true
-	case fnPosition:
-		if len(f.Args) != 2 {
-			return false
-		}
-		d.ws(f.Name)
-		d.ws("(")
-		d.expr(f.Args[0])
-		d.ws(" IN ")
-		d.expr(f.Args[1])
-		d.ws(")")
-		return true
-	case "substring", "overlay":
-		if len(f.Args) < 2 {
-			return false
-		}
-		d.ws(f.Name)
-		d.ws("(")
-		d.expr(f.Args[0])
-		d.ws(" FROM ")
-		d.expr(f.Args[1])
-		if len(f.Args) >= 3 {
-			d.ws(" FOR ")
-			d.expr(f.Args[2])
-		}
-		d.ws(")")
-		return true
-	case fnTrim:
-		d.ws(f.Name)
-		d.ws("(")
-		switch len(f.Args) {
-		case 2:
-			d.expr(f.Args[0])
-			d.ws(" FROM ")
-			d.expr(f.Args[1])
-		case 1:
-			d.expr(f.Args[0])
-		default:
-			return false
-		}
-		d.ws(")")
-		return true
+	default:
+		d.ws(quoteIdent(f.Name))
 	}
-	return false
+}
+
+// callArgs renders the arguments of an ordinary call.
+func (d *deparser) callArgs(f *FuncCall) {
+	if f.Distinct {
+		d.ws("DISTINCT ")
+	}
+	for i, e := range f.Args {
+		if i > 0 {
+			d.ws(", ")
+		}
+		if f.Variadic && i == len(f.Args)-1 {
+			d.ws("VARIADIC ")
+		}
+		d.expr(e)
+	}
+	d.callOrder(f)
+}
+
+// callOrder renders the ORDER BY in the arguments of an aggregate.
+func (d *deparser) callOrder(f *FuncCall) {
+	if len(f.OrderBy) > 0 {
+		d.ws(" ORDER BY ")
+		d.orderList(f.OrderBy)
+	}
 }
 
 func (d *deparser) over(w *WindowDef) {
@@ -999,26 +1126,51 @@ func (d *deparser) targetList(names []string) {
 // operator character, which would merge with a preceding symbolic prefix
 // operator into a single token. Only a symbolic unary operand or a bare star can
 // do so; every other expression begins with an identifier, literal, quote, or
-// '('. It follows the leftmost-emitted child through the postfix wrappers, whose
-// base is rendered first.
+// '('. It follows the leftmost-emitted child, which is rendered first.
 func startsWithOpChar(e Expr) bool {
-	switch x := e.(type) {
-	case *UnaryExpr:
-		return !isWordOp(x.Op)
-	case *Star:
-		return true
-	case *SubscriptExpr:
-		return startsWithOpChar(x.Base)
-	case *FieldExpr:
-		return startsWithOpChar(x.Expr)
-	case *CollateExpr:
-		return startsWithOpChar(x.Expr)
-	case *ColumnRef, *Literal, *Param, *BinaryExpr, *FuncCall, *CaseExpr,
-		*CastExpr, *InExpr, *BetweenExpr, *IsExpr, *LikeExpr, *SubqueryExpr,
-		*ExistsExpr, *ParenExpr, *AnyAllExpr, *ArrayExpr, *IsDistinctExpr,
-		*RowExpr, *GroupingExpr:
+	for e != nil {
+		if u, ok := e.(*UnaryExpr); ok {
+			return !isWordOp(u.Op)
+		}
+		if _, ok := e.(*Star); ok {
+			return true
+		}
+		e = leftmost(e)
 	}
 	return false
+}
+
+// leftmost returns the operand that starts the text of e, or nil when e starts
+// with a token of its own.
+func leftmost(e Expr) Expr {
+	switch x := e.(type) {
+	case *SubscriptExpr:
+		return x.Base
+	case *FieldExpr:
+		return x.Expr
+	case *CollateExpr:
+		return x.Expr
+	case *PostfixExpr:
+		return x.Operand
+	case *BinaryExpr:
+		return x.Left
+	case *AnyAllExpr:
+		return x.Left
+	case *IsDistinctExpr:
+		return x.Left
+	case *InExpr:
+		return x.Expr
+	case *BetweenExpr:
+		return x.Expr
+	case *IsExpr:
+		return x.Expr
+	case *LikeExpr:
+		return x.Expr
+	case *ColumnRef, *Literal, *Param, *FuncCall, *CaseExpr, *CastExpr,
+		*SubqueryExpr, *ExistsExpr, *ParenExpr, *ArrayExpr, *RowExpr,
+		*GroupingExpr, *CurrentOfExpr, *Star, *UnaryExpr:
+	}
+	return nil
 }
 
 // isWordOp reports whether a unary operator is an alphabetic word (needing a
@@ -1052,7 +1204,7 @@ func quoteIdent(s string) string {
 			break
 		}
 	}
-	if safe && lookupKeyword(s) == kwNone {
+	if safe && lookupKeyword(s) == kwNone && !reservedWord(s) {
 		return s
 	}
 	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`

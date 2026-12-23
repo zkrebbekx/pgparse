@@ -22,7 +22,7 @@ func TestNodeMarkers(t *testing.T) {
 			&FuncCall{}, &CaseExpr{}, &CastExpr{}, &InExpr{}, &BetweenExpr{}, &IsExpr{},
 			&LikeExpr{}, &SubqueryExpr{}, &ExistsExpr{}, &ParenExpr{}, &SubscriptExpr{},
 			&AnyAllExpr{}, &ArrayExpr{}, &IsDistinctExpr{}, &RowExpr{}, &GroupingExpr{},
-			&CollateExpr{}, &FieldExpr{},
+			&CollateExpr{}, &FieldExpr{}, &PostfixExpr{}, &CurrentOfExpr{},
 		}
 		tabs := []TableExpr{&TableName{}, &SubqueryTable{}, &JoinExpr{}, &FuncTable{}}
 		Convey("When their marker methods are called", func() {

@@ -15,9 +15,14 @@ module needs only Go 1.26.
 - `BenchmarkCorpus_*` / `TestReport` — latency, bytes, allocs: pgparse vs pg_query_go.
 - `TestCompleteness` — a 23-feature acceptance matrix across all three engines.
 - `TestRegressCompleteness` — breadth over a subset of the **PostgreSQL
-  regression suite** ([`testdata/regress`](testdata/regress)): each file split
-  into statements, scored as the fraction of `pg_query_go`-valid statements that
-  pgparse / GoSQLX also accept. ~7,985 valid statements; pgparse 99.4%, GoSQLX 94.4%.
+  regression suite** ([`testdata/regress`](testdata/regress)): the share of the
+  `pg_query_go`-valid statements that pgparse and GoSQLX also accept. Of 8,420
+  valid statements, pgparse accepts 100% and GoSQLX 94.2%.
+- `TestTreeEquality` — fidelity over the same files. PostgreSQL must build the
+  same parse tree from `Deparse(Parse(sql))` as from `sql`. CI runs this test.
+- `make fullcorpus` (from the root) runs both tests over all `.sql` files in the
+  PostgreSQL 18 source: 61,270 valid statements. `PG_CORPUS` selects another
+  directory.
 - `cmd/memprobe` + `cmd/memprobe-cgo` — CPU/RAM probes used by `make memcompare`,
   comparing pgparse, GoSQLX, the cgo `pg_query_go`, and the wasm
   [`go-pgquery`](https://github.com/wasilibs/go-pgquery) on latency and peak RSS,
@@ -52,6 +57,6 @@ allocation summary plus the speedup.
 
 `pg_query_go` produces the full PostgreSQL node tree for every statement kind;
 its cost includes the cgo crossing and protobuf (de)serialization of that tree.
-pgparse parses a pragmatic DML subset into a lean Go AST. The benchmark reflects
+pgparse parses the queries, the DML and the core DDL into a lean Go AST. The benchmark reflects
 the real cost of obtaining a usable parse tree in Go from each — not a claim
 that the two produce equivalent output.

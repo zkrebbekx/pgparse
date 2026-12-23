@@ -50,11 +50,13 @@ type walker func(Node) bool
 // is missing.
 func (w walker) children(n Node) bool { //nolint:funlen // See above.
 	switch x := n.(type) {
-	case *ColumnRef, *Literal, *Param, *Star:
+	case *ColumnRef, *CurrentOfExpr, *Literal, *Param, *Star:
 		// These have no children.
 	case *BinaryExpr:
 		w.exprs(x.Left, x.Right)
 	case *UnaryExpr:
+		w.exprs(x.Operand)
+	case *PostfixExpr:
 		w.exprs(x.Operand)
 	case *ParenExpr:
 		w.exprs(x.Expr)
@@ -66,6 +68,7 @@ func (w walker) children(n Node) bool { //nolint:funlen // See above.
 		w.exprs(x.Filter)
 		w.orders(x.WithinGroup)
 		w.window(x.Over)
+		w.selects(x.Subquery)
 	case *CaseExpr:
 		w.exprs(x.Operand)
 		for i := range x.Whens {
@@ -96,7 +99,7 @@ func (w walker) children(n Node) bool { //nolint:funlen // See above.
 	case *IsDistinctExpr:
 		w.exprs(x.Left, x.Right)
 	case *LikeExpr:
-		w.exprs(x.Expr, x.Pattern)
+		w.exprs(x.Expr, x.Pattern, x.Escape)
 	case *AnyAllExpr:
 		w.exprs(x.Left, x.Right)
 	case *SubqueryExpr:
@@ -104,7 +107,10 @@ func (w walker) children(n Node) bool { //nolint:funlen // See above.
 	case *ExistsExpr:
 		w.selects(x.Select)
 	case *TableName:
-		// A table name has no children.
+		if x.Sample != nil {
+			w.exprs(x.Sample.Args...)
+			w.exprs(x.Sample.Seed)
+		}
 	case *JoinExpr:
 		w.tables(x.Left, x.Right)
 		w.exprs(x.On)
@@ -112,6 +118,9 @@ func (w walker) children(n Node) bool { //nolint:funlen // See above.
 		w.selects(x.Select)
 	case *FuncTable:
 		w.exprs(x.Func)
+		for _, ft := range x.RowsFrom {
+			w.tables(ft)
+		}
 	case *WindowDef:
 		w.exprs(x.PartitionBy...)
 		w.orders(x.OrderBy)

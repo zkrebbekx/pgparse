@@ -43,6 +43,7 @@ const (
 	TokenCast    // ::
 	TokenColon   // :
 	TokenOp      // general operator: -> ->> #> @> <@ & | # << >> ~ ~* !~ ? ?| ?& @@
+	TokenAssign  // := before the value of a named argument
 )
 
 // Token is a single lexical unit. Val aliases the source string (no copy), so a
@@ -263,7 +264,7 @@ func lookupKeyword(lower string) keyword { //nolint:funlen // A flat table with 
 		return kwSome
 	case "array":
 		return kwArray
-	case "interval":
+	case typeInterval:
 		return kwInterval
 	case "default":
 		return kwDefault

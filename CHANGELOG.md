@@ -6,6 +6,65 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.6.0] — 2026-12-24
+
+pgparse accepts 61,268 of the 61,270 valid statements in the PostgreSQL 18 source
+tree. v1.5.0 accepts 59,768. PostgreSQL also rejects the last two, after its
+parser. Of the accepted statements, 23,444 are a `RawStmt`, not a full tree.
+
+This release corrects some trees that were wrong. Read "Fixed" before you
+upgrade if your code reads those nodes.
+
+### Added
+- **Table expressions:** `ONLY`, `TABLESAMPLE`, `ROWS FROM (…)`, three-part
+  names, column aliases on a join in parentheses, a join `USING` alias, and
+  joins that nest without parentheses.
+- **SQL/JSON and SQL/XML:** the constructors, the query functions,
+  `JSON_TABLE`, `XMLTABLE`, `IS JSON` and `IS DOCUMENT`.
+- **Expressions:** `BETWEEN SYMMETRIC`, `SIMILAR TO`, `LIKE … ESCAPE`,
+  `LIKE ANY (…)`, `AT LOCAL`, `OPERATOR(schema.op)`, `IS UNKNOWN`,
+  `IS NORMALIZED`, `VARIADIC`, `name := value`, and any prefix operator.
+- **Types:** all multi-word types, interval fields, `SETOF`, `%TYPE`, and a typed
+  literal with any type name.
+- **Literals:** `U&'…'` with `UESCAPE`, a string that continues on the next line,
+  `0x1F`, `0o17`, `0b101` and `1_000`.
+- **Statements:** `WITH TIES`, `GROUP BY DISTINCT`, `AS [NOT] MATERIALIZED`,
+  `OVERRIDING`, `WHERE CURRENT OF`, `RETURNING WITH (OLD AS o)`,
+  `SELECT INTO TEMP`, `MERGE` in a CTE, and `CREATE INDEX CONCURRENTLY`.
+- **AST:** the nodes `PostfixExpr` and `CurrentOfExpr`, the types `TableSample`,
+  `ReturningAliases`, `StringForm` and `IntoKind`, the literal kind
+  `LitDefault`, and new fields on the existing nodes. Nothing is removed.
+- `TestTreeEquality` compares PostgreSQL's parse tree of each statement with its
+  tree of the `Deparse` output. `make fullcorpus` runs it on the PostgreSQL
+  source.
+
+### Fixed
+- **Operator precedence now follows PostgreSQL.** `2 * a ^ 3` was `(2 * a) ^ 3`.
+  `~ a + b` was `(~ a) + b`. The levels of `IS`, comparison, `IN`, `BETWEEN` and
+  `LIKE` were also wrong in some combinations.
+- **`ONLY` was read as a table name.** `UPDATE ONLY t SET a = 1` gave the table
+  `only`, without an error.
+- **Some parts of a statement were lost without an error,** so the `Deparse`
+  output had a different meaning:
+  - the `E`, `B` and `X` string prefixes, and the unit in `INTERVAL '90' day`
+  - the alias of the target table in `INSERT` and `UPDATE`
+  - the catalog in `a.b.c`
+  - `WITH TIES`, `MATERIALIZED`, `VARIADIC`, `CONCURRENTLY`, and `TEMP` in
+    `SELECT INTO`
+- `0x1F` was `0` with the alias `x1f`, and `1_0` was `1` with the alias `_0`.
+- **`a=-1` was one operator `=-`.** Operators now split as in PostgreSQL.
+- **`x::double precision` read `precision` as the column alias.**
+- **`DEFAULT` was a string literal with the text `DEFAULT`.** It now has the kind
+  `LitDefault`, so it differs from `'DEFAULT'`.
+- `IN ((SELECT …))` sets `InExpr.Subquery`.
+- `Deparse` quotes every reserved word that is an identifier. The column `"user"`
+  was printed as `user`, which is a function.
+
+### Changed
+- **`Parse` takes 2–9% more time than v1.5.0, and `Deparse` about 11% more.** The
+  larger grammar needs larger nodes and more checks. pgparse is ~10× faster than
+  `pg_query_go` on TPC-H and ~8× faster on the regression suite.
+
 ## [1.5.0] — 2026-12-23
 
 ### Changed
@@ -232,7 +291,8 @@ First stable release. The public API is now covered by Semantic Versioning.
   subqueries, set operations, window functions, the scalar expression grammar,
   and an idiomatic typed AST. No cgo, no WebAssembly runtime.
 
-[Unreleased]: https://github.com/zkrebbekx/pgparse/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/zkrebbekx/pgparse/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/zkrebbekx/pgparse/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/zkrebbekx/pgparse/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/zkrebbekx/pgparse/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/zkrebbekx/pgparse/compare/v1.3.0...v1.3.1

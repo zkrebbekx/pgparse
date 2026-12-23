@@ -10,15 +10,20 @@ import (
 type prec uint8
 
 const (
-	precNone  prec = iota
-	precOr         // OR
-	precAnd        // AND
-	precNot        // prefix NOT; no infix operator has this level
-	precCmp        // = <> < <= > >= IS IN BETWEEN LIKE ILIKE
-	precOther      // || and the open operator class: JSON, array, bitwise, regex
-	precAdd        // + -
-	precMul        // * / % ^
-	precUnary      // the operands of precMul
+	precNone    prec = iota
+	precOr           // OR
+	precAnd          // AND
+	precNot          // prefix NOT; no infix operator has this level
+	precIs           // IS ISNULL NOTNULL
+	precCmp          // = <> < <= > >=
+	precMatch        // IN BETWEEN LIKE ILIKE SIMILAR OVERLAPS
+	precOther        // || and the open operator class: JSON, array, bitwise, regex
+	precAdd          // + -
+	precMul          // * / %
+	precPow          // ^
+	precAt           // AT TIME ZONE, AT LOCAL
+	precCollate      // COLLATE
+	precUnary        // the operands of precCollate
 )
 
 // parseExpr is the expression entry point. A depth guard prevents stack
@@ -98,14 +103,50 @@ func (p *parser) infixPrec() prec {
 	switch t.Type {
 	case TokenKeyword:
 		return p.keywordPrec(t.kw)
+	case TokenIdent:
+		return p.wordPrec(t.Val)
 	case TokenEq, TokenNeq, TokenLt, TokenLte, TokenGt, TokenGte:
 		return precCmp
 	case TokenOp, TokenConcat:
 		return precOther
 	case TokenPlus, TokenMinus:
 		return precAdd
-	case TokenStar, TokenSlash, TokenPercent, TokenCaret:
+	case TokenStar, TokenSlash, TokenPercent:
 		return precMul
+	case TokenCaret:
+		return precPow
+	}
+	return precNone
+}
+
+// wordPrec returns the level of the current identifier w as an infix operator.
+// These words are not pgparse keywords, because most of them can also be names.
+func (p *parser) wordPrec(w string) prec {
+	switch len(w) {
+	case len("at"):
+		if wordEqual(w, "at") && (p.isWordAt(1, "local") || (p.isWordAt(1, "time") && p.isWordAt(2, "zone"))) {
+			return precAt
+		}
+	case len("isnull"):
+		if wordEqual(w, "isnull") {
+			return precIs
+		}
+	case len(wordCollate): // and NOTNULL, SIMILAR
+		switch {
+		case wordEqual(w, wordCollate):
+			return precCollate
+		case wordEqual(w, "notnull"):
+			return precIs
+		case wordEqual(w, "similar") && p.isWordAt(1, "to"):
+			return precMatch
+		}
+	case len(wordOperator): // and OVERLAPS
+		if wordEqual(w, "overlaps") {
+			return precMatch
+		}
+		if wordEqual(w, wordOperator) && p.peek().Type == TokenLParen {
+			return precOther
+		}
 	}
 	return precNone
 }
@@ -117,13 +158,18 @@ func (p *parser) keywordPrec(kw keyword) prec {
 		return precAnd
 	case kwOr:
 		return precOr
-	case kwIs, kwIn, kwBetween, kwLike, kwILike:
-		return precCmp
+	case kwIs:
+		return precIs
+	case kwIn, kwBetween, kwLike, kwILike:
+		return precMatch
 	case kwNot:
-		// NOT continues an expression only as NOT IN/BETWEEN/LIKE/ILIKE.
+		// NOT continues an expression only as NOT IN/BETWEEN/LIKE/ILIKE/SIMILAR.
 		switch p.peek().kw {
 		case kwIn, kwBetween, kwLike, kwILike:
-			return precCmp
+			return precMatch
+		}
+		if p.isWordAt(1, "similar") && p.isWordAt(2, "to") {
+			return precMatch
 		}
 	}
 	return precNone
@@ -138,19 +184,32 @@ func (p *parser) parseInfix(left Expr, level prec) (Expr, error) {
 		op = "OR"
 	case precAnd:
 		op = "AND"
+	case precIs, precMatch, precAt, precCollate:
+		return p.parsePredicate(left)
 	case precCmp:
-		var ok bool
-		op, ok = compOp(p.tokType())
-		if !ok {
-			return p.parsePredicate(left)
+		op, _ = compOp(p.tokType())
+	case precOther:
+		if p.tokType() == TokenIdent {
+			var err error
+			op, err = p.parseOperatorName()
+			if err != nil {
+				return nil, err
+			}
+			return p.parseOperand(op, left, level)
 		}
-	case precOther, precAdd, precMul:
+		op = p.toks[p.pos].Val
+	case precAdd, precMul, precPow:
 		op = p.toks[p.pos].Val
 	case precNone, precNot, precUnary:
 		// infixPrec does not return these levels.
 	}
 	p.advance()
-	if (level == precCmp || level == precOther) && p.isQuantifier() {
+	return p.parseOperand(op, left, level)
+}
+
+// parseOperand parses the right side of the infix operator op.
+func (p *parser) parseOperand(op string, left Expr, level prec) (Expr, error) {
+	if level >= precCmp && p.isQuantifier() {
 		return p.parseAnyAll(op, left)
 	}
 	right, err := p.parseBinary(level + 1)
@@ -158,6 +217,41 @@ func (p *parser) parseInfix(left Expr, level prec) (Expr, error) {
 		return nil, err
 	}
 	return p.newBinary(op, left, right), nil
+}
+
+// parseOperatorName parses OPERATOR(schema.op), and returns its text.
+func (p *parser) parseOperatorName() (string, error) {
+	var b strings.Builder
+	b.WriteString("OPERATOR(")
+	p.advance() // OPERATOR
+	p.advance() // (
+	for isName(&p.toks[p.pos]) {
+		b.WriteString(quoteIdent(identText(p.advance())))
+		b.WriteByte('.')
+		if _, err := p.expectType(TokenDot, "'.' in OPERATOR()"); err != nil {
+			return "", err
+		}
+	}
+	t := p.cur()
+	if !isOperator(t.Type) {
+		return "", p.errf(t, "expected an operator in OPERATOR()")
+	}
+	p.advance()
+	b.WriteString(t.Val)
+	b.WriteByte(')')
+	_, err := p.expectType(TokenRParen, "')' after OPERATOR(")
+	return b.String(), err
+}
+
+// isOperator reports whether tt is the type of an operator token.
+func isOperator(tt TokenType) bool {
+	switch tt {
+	case TokenOp, TokenConcat, TokenPlus, TokenMinus, TokenStar, TokenSlash,
+		TokenPercent, TokenCaret:
+		return true
+	}
+	_, ok := compOp(tt)
+	return ok
 }
 
 // isQuantifier reports whether the current token is ANY, SOME or ALL.
@@ -184,9 +278,12 @@ func compOp(t TokenType) (string, bool) {
 	return "", false
 }
 
-// parsePredicate applies the keyword predicate that follows left:
-// IS, or [NOT] IN/BETWEEN/LIKE/ILIKE.
+// parsePredicate applies the operator with words that follows left: IS, ISNULL,
+// NOTNULL, OVERLAPS, AT, COLLATE, or [NOT] IN/BETWEEN/LIKE/ILIKE/SIMILAR TO.
 func (p *parser) parsePredicate(left Expr) (Expr, error) {
+	if p.tokType() == TokenIdent && !p.isWord("similar") {
+		return p.parseWordOperator(left)
+	}
 	if p.isKw(kwIs) {
 		return p.parseIsTail(left)
 	}
@@ -197,11 +294,42 @@ func (p *parser) parsePredicate(left Expr) (Expr, error) {
 	case p.isKw(kwBetween):
 		return p.parseBetweenTail(left, not)
 	case p.acceptKw(kwLike):
-		return p.parseLikeTail(left, not, false)
+		return p.parseLikeTail(&LikeExpr{Expr: left, Not: not})
 	case p.acceptKw(kwILike):
-		return p.parseLikeTail(left, not, true)
+		return p.parseLikeTail(&LikeExpr{Expr: left, Not: not, ILike: true})
+	case p.acceptWords("similar", "to"):
+		return p.parseLikeTail(&LikeExpr{Expr: left, Not: not, Similar: true})
 	}
 	return nil, p.errf(p.cur(), "expected IN/BETWEEN/LIKE after NOT")
+}
+
+// parseWordOperator applies ISNULL, NOTNULL, OVERLAPS, COLLATE, AT TIME ZONE or
+// AT LOCAL to left.
+func (p *parser) parseWordOperator(left Expr) (Expr, error) {
+	op, level := "OVERLAPS", precMatch
+	switch {
+	case p.acceptWord("isnull"):
+		return &IsExpr{Expr: left, Kind: LitNull}, nil
+	case p.acceptWord("notnull"):
+		return &IsExpr{Expr: left, Not: true, Kind: LitNull}, nil
+	case p.acceptWord(wordCollate):
+		coll, err := p.parseCollationName()
+		if err != nil {
+			return nil, err
+		}
+		return &CollateExpr{Expr: left, Collation: coll}, nil
+	case p.acceptWords("at", "local"):
+		return &PostfixExpr{Operand: left, Op: "AT LOCAL"}, nil
+	case p.acceptWords("at", "time", "zone"):
+		op, level = "AT TIME ZONE", precAt
+	default:
+		p.advance() // OVERLAPS
+	}
+	right, err := p.parseBinary(level + 1)
+	if err != nil {
+		return nil, err
+	}
+	return p.newBinary(op, left, right), nil
 }
 
 func (p *parser) parseIsTail(left Expr) (Expr, error) {
@@ -218,13 +346,45 @@ func (p *parser) parseIsTail(left Expr) (Expr, error) {
 		if !p.acceptKw(kwFrom) {
 			return nil, p.errf(p.cur(), "expected FROM after IS DISTINCT")
 		}
-		right, err := p.parseBinary(precOther)
+		right, err := p.parseBinary(precIs + 1)
 		if err != nil {
 			return nil, err
 		}
 		return &IsDistinctExpr{Left: left, Right: right, Not: not}, nil
 	}
-	return nil, p.errf(p.cur(), "expected NULL/TRUE/FALSE/DISTINCT after IS")
+	test := p.parseIsTest()
+	if test == "" {
+		return nil, p.errf(p.cur(), "expected NULL/TRUE/FALSE/DISTINCT after IS")
+	}
+	if not {
+		test = "NOT " + test
+	}
+	return &PostfixExpr{Operand: left, Op: "IS " + test}, nil
+}
+
+// parseIsTest parses a test that follows IS [NOT] and has only words: UNKNOWN,
+// DOCUMENT, [form] NORMALIZED or JSON [type] [WITH|WITHOUT UNIQUE [KEYS]]. It
+// returns the words in upper case, or "" when there is none.
+func (p *parser) parseIsTest() string {
+	for _, w := range [...]string{wordUnknown, "document", "normalized"} {
+		if p.acceptWord(w) {
+			return strings.ToUpper(w)
+		}
+	}
+	for _, form := range [...]string{"nfc", "nfd", "nfkc", "nfkd"} {
+		if p.acceptWords(form, "normalized") {
+			return strings.ToUpper(form) + " NORMALIZED"
+		}
+	}
+	if !p.acceptWord(wordJSON) {
+		return ""
+	}
+	a := callArgs{p: p, text: []string{"JSON"}}
+	if !a.accept("value") && !a.accept("array") && !a.accept("object") {
+		a.accept("scalar")
+	}
+	a.uniqueKeys()
+	return strings.Join(a.text, " ")
 }
 
 // parseArray parses ARRAY[...] or ARRAY(subquery), the ARRAY keyword consumed.
@@ -297,18 +457,20 @@ func (p *parser) parseInTail(left Expr, not bool) (Expr, error) {
 		return nil, err
 	}
 	in := &InExpr{Expr: left, Not: not}
-	if p.isKw(kwSelect) || p.isKw(kwWith) {
-		sub, err := p.parseSelect()
-		if err != nil {
-			return nil, err
-		}
+	sub, first, err := p.parseSubqueryOrExpr()
+	if err != nil {
+		return nil, err
+	}
+	if sub == nil && p.tokType() == TokenRParen {
+		sub = innerSelect(first)
+	}
+	if sub != nil {
 		in.Subquery = sub
 	} else {
-		list, err := p.parseExprList()
+		in.List, err = p.parseMoreExprs(first)
 		if err != nil {
 			return nil, err
 		}
-		in.List = list
 	}
 	if _, err := p.expectType(TokenRParen, "')'"); err != nil {
 		return nil, err
@@ -318,6 +480,10 @@ func (p *parser) parseInTail(left Expr, not bool) (Expr, error) {
 
 func (p *parser) parseBetweenTail(left Expr, not bool) (Expr, error) {
 	p.advance() // BETWEEN
+	symmetric := p.acceptWord("symmetric")
+	if !symmetric {
+		p.acceptWord("asymmetric")
+	}
 	low, err := p.parseBinary(precOther)
 	if err != nil {
 		return nil, err
@@ -329,15 +495,34 @@ func (p *parser) parseBetweenTail(left Expr, not bool) (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &BetweenExpr{Expr: left, Not: not, Low: low, High: high}, nil
+	return &BetweenExpr{Expr: left, Not: not, Low: low, High: high, Symmetric: symmetric}, nil
 }
 
-func (p *parser) parseLikeTail(left Expr, not, ilike bool) (Expr, error) {
-	pat, err := p.parseBinary(precOther)
+// parseLikeTail parses the pattern of x, and its optional ESCAPE. A quantifier in
+// place of the pattern gives an AnyAllExpr.
+func (p *parser) parseLikeTail(x *LikeExpr) (Expr, error) {
+	if !x.Similar && p.isQuantifier() {
+		op := "LIKE"
+		if x.ILike {
+			op = "ILIKE"
+		}
+		if x.Not {
+			op = "NOT " + op
+		}
+		return p.parseAnyAll(op, x.Expr)
+	}
+	var err error
+	x.Pattern, err = p.parseBinary(precOther)
 	if err != nil {
 		return nil, err
 	}
-	return &LikeExpr{Expr: left, Pattern: pat, Not: not, ILike: ilike}, nil
+	if p.acceptWord("escape") {
+		x.Escape, err = p.parseBinary(precOther)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return x, nil
 }
 
 // parseAnyAll parses the right-hand "ANY/SOME/ALL (array | subquery)" of a
@@ -348,19 +533,15 @@ func (p *parser) parseAnyAll(op string, left Expr) (Expr, error) {
 	if _, err := p.expectType(TokenLParen, "'(' after ANY/ALL"); err != nil {
 		return nil, err
 	}
-	var right Expr
-	if p.isKw(kwSelect) || p.isKw(kwWith) || p.tokType() == TokenLParen {
-		sub, err := p.parseSelect()
-		if err != nil {
-			return nil, err
-		}
+	sub, right, err := p.parseSubqueryOrExpr()
+	if err != nil {
+		return nil, err
+	}
+	if sub == nil {
+		sub = innerSelect(right)
+	}
+	if sub != nil {
 		right = &SubqueryExpr{Select: sub}
-	} else {
-		e, err := p.parseExpr()
-		if err != nil {
-			return nil, err
-		}
-		right = e
 	}
 	if _, err := p.expectType(TokenRParen, "')'"); err != nil {
 		return nil, err
@@ -370,19 +551,25 @@ func (p *parser) parseAnyAll(op string, left Expr) (Expr, error) {
 
 func (p *parser) parseUnary() (Expr, error) {
 	t := &p.toks[p.pos]
-	// A prefix "~" is bitwise NOT. The same token is the infix regex-match
-	// operator; the position tells them apart.
-	if t.Type != TokenMinus && t.Type != TokenPlus && (t.Type != TokenOp || t.Val != "~") {
+	switch t.Type {
+	case TokenMinus, TokenPlus, TokenOp, TokenConcat:
+	default:
 		return p.parsePostfix()
 	}
 	op := t.Val
 	p.advance()
-	// Prefix operators recurse into parseUnary; guard the depth so a run of
-	// "- - - …" / "~ ~ ~ …" cannot overflow the stack (an unrecoverable crash).
+	// Prefix operators recurse; guard the depth so a run of "- - - …" / "~ ~ ~ …"
+	// cannot overflow the stack (an unrecoverable crash).
 	if err := p.enter(); err != nil {
 		return nil, err
 	}
-	operand, err := p.parseUnary()
+	var operand Expr
+	var err error
+	if t.Type == TokenOp || t.Type == TokenConcat {
+		operand, err = p.parseBinary(precOther + 1)
+	} else {
+		operand, err = p.parseUnary()
+	}
 	p.leave()
 	if err != nil {
 		return nil, err
@@ -402,7 +589,7 @@ func (p *parser) parsePostfix() (Expr, error) {
 	}
 	mark := p.depth
 	for p.isPostfix() {
-		// Each postfix suffix (::cast, [subscript], .field, COLLATE) nests one
+		// Each postfix suffix (::cast, [subscript], .field) nests one
 		// level deeper; bound the chain so it cannot outgrow recursive consumers.
 		err = p.enter()
 		if err != nil {
@@ -422,8 +609,6 @@ func (p *parser) isPostfix() bool {
 	switch p.tokType() {
 	case TokenCast, TokenLBracket, TokenDot:
 		return true
-	case TokenIdent:
-		return p.isWord(wordCollate)
 	}
 	return false
 }
@@ -433,32 +618,25 @@ func (p *parser) parseSuffix(e Expr) (Expr, error) {
 	if p.tokType() == TokenLBracket {
 		return p.parseSubscript(e)
 	}
-	switch p.advance().Type {
-	case TokenCast:
+	if p.advance().Type == TokenCast {
 		typ, err := p.parseTypeName()
 		if err != nil {
 			return nil, err
 		}
 		return &CastExpr{Expr: e, Type: typ}, nil
-	case TokenDot:
-		// Field selection on a complex expression: (x).f, arr[1].f, f().f.
-		if p.acceptType(TokenStar) {
-			return &FieldExpr{Expr: e, Field: "*"}, nil
-		}
-		field, err := p.parseAttrName("field name after '.'")
-		if err != nil {
-			return nil, err
-		}
-		return &FieldExpr{Expr: e, Field: field}, nil
 	}
-	coll, err := p.parseCollationName() // COLLATE
+	// Field selection on a complex expression: (x).f, arr[1].f, f().f.
+	if p.acceptType(TokenStar) {
+		return &FieldExpr{Expr: e, Field: "*"}, nil
+	}
+	field, err := p.parseAttrName("field name after '.'")
 	if err != nil {
 		return nil, err
 	}
-	return &CollateExpr{Expr: e, Collation: coll}, nil
+	return &FieldExpr{Expr: e, Field: field}, nil
 }
 
-// wordCollate starts a COLLATE suffix.
+// wordCollate starts a COLLATE clause.
 const wordCollate = "collate"
 
 // parseCollationName reads a (possibly schema-qualified, possibly quoted)
@@ -520,7 +698,7 @@ func (p *parser) parsePrimary() (Expr, error) {
 		return p.newLiteral(numberKind(t.Val), t.Val), nil
 	case TokenString:
 		p.advance()
-		return p.newLiteral(LitString, unquoteString(t.Val)), nil
+		return p.stringLiteral(t.Val), nil
 	case TokenParam:
 		p.advance()
 		n, _ := strconv.Atoi(t.Val[1:])
@@ -540,40 +718,83 @@ func (p *parser) parsePrimary() (Expr, error) {
 
 func (p *parser) parseParenOrSubquery() (Expr, error) {
 	p.advance() // (
-	if p.isKw(kwSelect) || p.isKw(kwWith) {
-		sub, err := p.parseSelect()
-		if err != nil {
-			return nil, err
-		}
-		if _, err := p.expectType(TokenRParen, "')'"); err != nil {
-			return nil, err
-		}
-		return &SubqueryExpr{Select: sub}, nil
-	}
-	inner, err := p.parseExpr()
+	sub, inner, err := p.parseSubqueryOrExpr()
 	if err != nil {
 		return nil, err
 	}
-	// A comma turns the parenthesised group into a row/tuple constructor.
-	if p.tokType() == TokenComma {
-		base := len(p.scratch.exprs)
-		p.scratch.exprs = append(p.scratch.exprs, inner)
-		for p.acceptType(TokenComma) {
-			e, err := p.parseExpr()
-			if err != nil {
-				return nil, err
-			}
-			p.scratch.exprs = append(p.scratch.exprs, e)
-		}
-		if _, err := p.expectType(TokenRParen, "')'"); err != nil {
+	var e Expr
+	switch {
+	case sub != nil:
+		e = &SubqueryExpr{Select: sub}
+	case p.tokType() == TokenComma:
+		// A comma turns the parenthesised group into a row/tuple constructor.
+		row := &RowExpr{}
+		row.Elements, err = p.parseMoreExprs(inner)
+		if err != nil {
 			return nil, err
 		}
-		return &RowExpr{Elements: p.popExprs(base)}, nil
+		e = row
+	default:
+		e = &ParenExpr{Expr: inner}
 	}
-	if _, err := p.expectType(TokenRParen, "')'"); err != nil {
+	_, err = p.expectType(TokenRParen, "')'")
+	if err != nil {
 		return nil, err
 	}
-	return &ParenExpr{Expr: inner}, nil
+	return e, nil
+}
+
+// isSelectStart reports whether a query starts at the current token.
+func (p *parser) isSelectStart() bool {
+	switch t := &p.toks[p.pos]; t.kw {
+	case kwSelect, kwWith:
+		return true
+	case kwValues:
+		return p.peek().Type == TokenLParen
+	case kwNone:
+		return t.Type == TokenIdent && wordEqual(t.Val, wordTable)
+	}
+	return false
+}
+
+// parseSubqueryOrExpr parses what follows a '(' that can start a query or an
+// expression, and returns one of the two. A query can itself start with a
+// parenthesis: ((SELECT 1) UNION SELECT 2).
+func (p *parser) parseSubqueryOrExpr() (*SelectStmt, Expr, error) {
+	if p.isSelectStart() {
+		sub, err := p.parseSelect()
+		return sub, nil, err
+	}
+	e, err := p.parseExpr()
+	if err != nil {
+		return nil, nil, err
+	}
+	if sub := innerSelect(e); sub != nil && p.queryContinues() {
+		sub, err = p.parseSelectFrom(sub)
+		return sub, nil, err
+	}
+	return nil, e, nil
+}
+
+// innerSelect returns the query of e when e is a subquery in one or more pairs
+// of parentheses, or nil.
+func innerSelect(e Expr) *SelectStmt {
+	if q, ok := unparen(e).(*SubqueryExpr); ok {
+		return q.Select
+	}
+	return nil
+}
+
+// queryContinues reports whether the current token can continue a query after
+// an operand in parentheses: a set operation, or a clause such as ORDER BY.
+func (p *parser) queryContinues() bool {
+	switch t := &p.toks[p.pos]; t.kw {
+	case kwUnion, kwIntersect, kwExcept, kwOrder, kwLimit, kwOffset:
+		return true
+	case kwNone:
+		return t.Type == TokenIdent && (wordEqual(t.Val, wordFetch) || wordEqual(t.Val, "for"))
+	}
+	return false
 }
 
 func (p *parser) parseKeywordPrimary(t Token) (Expr, error) {
@@ -605,19 +826,12 @@ func (p *parser) parseKeywordPrimary(t Token) (Expr, error) {
 		}
 		return &ExistsExpr{Select: sub}, nil
 	case kwInterval:
-		p.advance()
-		s := p.cur()
-		if s.Type != TokenString {
-			return nil, p.errf(s, "expected string after INTERVAL")
-		}
-		p.advance()
-		// Optional unit qualifier: INTERVAL '90' day, INTERVAL '1-2' year to month.
-		for isIntervalUnit(p.cur()) {
-			p.advance()
-		}
-		return &CastExpr{Expr: p.newLiteral(LitString, unquoteString(s.Val)), Type: "interval"}, nil
+		return p.parseInterval()
 	case kwArray:
 		return p.parseArray()
+	}
+	if nameKeyword(t.kw) || (funcKeyword(t.kw) && p.peek().Type == TokenLParen) {
+		return p.parseNameOrCall()
 	}
 	return nil, p.errf(t, "unexpected keyword %q in expression", t.Val)
 }
@@ -689,7 +903,9 @@ func (p *parser) parseNameOrCall() (Expr, error) {
 	// 1-element slice plus an append-grow reallocation. parseCallTail only reads
 	// the parts, so passing the stack-backed slice to it does not escape.
 	var buf [4]string
-	parts := append(buf[:0], identText(p.advance()))
+	start := p.pos
+	first := p.advance()
+	parts := append(buf[:0], identText(first))
 	for p.tokType() == TokenDot {
 		p.advance()
 		if p.tokType() == TokenStar {
@@ -702,22 +918,80 @@ func (p *parser) parseNameOrCall() (Expr, error) {
 		}
 		parts = append(parts, id)
 	}
-	// Typed string literal: TYPE 'literal' (e.g. date '1998-12-01').
-	if len(parts) == 1 && p.tokType() == TokenString && isTypeWord(parts[0]) {
-		s := p.advance()
-		return &CastExpr{
-			Expr: p.newLiteral(LitString, unquoteString(s.Val)),
-			Type: strings.ToLower(parts[0]),
-		}, nil
+	switch p.tokType() {
+	case TokenString: // date '1998-12-01'
+		return p.parseTypedLiteral(start)
+	case TokenIdent, TokenKeyword: // timestamp with time zone '1998-12-01'
+		if len(parts) == 1 && p.typedLiteralAhead(parts[0]) && !isQuoted(&first) {
+			return p.parseTypedLiteral(start)
+		}
+		if parts[0] == "collation" && p.isWord("for") && p.peek().Type == TokenLParen {
+			return p.parseCollationFor()
+		}
+	case TokenLParen:
+		return p.parseCall(start, parts)
 	}
-	if p.tokType() == TokenLParen {
-		return p.parseCallTail(parts)
+	c := p.newColumnRef(parts)
+	c.Quoted = len(parts) == 1 && isQuoted(&first) && valueFunc(parts[0])
+	return c, nil
+}
+
+// parseCollationFor parses the rest of COLLATION FOR (expr), which calls the
+// function pg_collation_for.
+func (p *parser) parseCollationFor() (Expr, error) {
+	p.advance() // FOR
+	p.advance() // (
+	e, err := p.parseExpr()
+	if err != nil {
+		return nil, err
 	}
-	return p.newColumnRef(parts), nil
+	_, err = p.expectType(TokenRParen, "')' after COLLATION FOR")
+	if err != nil {
+		return nil, err
+	}
+	return &FuncCall{Schema: "pg_catalog", Name: "pg_collation_for", Args: []Expr{e}}, nil
+}
+
+// parseCall parses the call of the function with the dotted name parts that
+// start at the token start, or a construct that looks like a call: a typed
+// literal, OPERATOR(op) before an operand, or COLLATION FOR (expr).
+func (p *parser) parseCall(start int, parts []string) (Expr, error) {
+	if len(parts) == 1 && parts[0] == wordOperator && !isQuoted(&p.toks[start]) {
+		return p.parseOperatorPrefix(start)
+	}
+	e, err := p.parseCallTail(parts)
+	if err != nil {
+		return nil, err
+	}
+	// varchar(3) 'text' or time(3) with time zone '10:00'
+	if p.tokType() == TokenString || (len(parts) == 1 && len(e.Args) == 1 && p.typedLiteralAhead(parts[0])) {
+		return p.parseTypedLiteral(start)
+	}
+	e.Quoted = isQuoted(&p.toks[start]) && len(parts) == 1 && syntaxFunc(parts[0])
+	return e, nil
+}
+
+// parseOperatorPrefix parses OPERATOR(op) operand from the token at start.
+func (p *parser) parseOperatorPrefix(start int) (Expr, error) {
+	p.pos = start
+	op, err := p.parseOperatorName()
+	if err != nil {
+		return nil, err
+	}
+	err = p.enter()
+	if err != nil {
+		return nil, err
+	}
+	operand, err := p.parseBinary(precOther + 1)
+	p.leave()
+	if err != nil {
+		return nil, err
+	}
+	return &UnaryExpr{Op: op, Operand: operand}, nil
 }
 
 // parseCallTail parses the "( ... )" of a function call, given its name parts.
-func (p *parser) parseCallTail(parts []string) (Expr, error) {
+func (p *parser) parseCallTail(parts []string) (*FuncCall, error) {
 	fc := &FuncCall{}
 	switch len(parts) {
 	case 1:
@@ -727,8 +1001,9 @@ func (p *parser) parseCallTail(parts []string) (Expr, error) {
 	default:
 		return nil, p.errf(p.cur(), "function name has too many qualifiers")
 	}
+	quoted := isQuoted(&p.toks[p.pos-1])
 	p.advance() // (
-	err := p.parseCallArgs(fc)
+	err := p.parseCallArgs(fc, quoted)
 	if err != nil {
 		return nil, err
 	}
@@ -761,10 +1036,11 @@ func (p *parser) parseCallTail(parts []string) (Expr, error) {
 	return fc, nil
 }
 
-// parseCallArgs parses the arguments of the call fc, up to its ')'.
-func (p *parser) parseCallArgs(fc *FuncCall) error {
+// parseCallArgs parses the arguments of the call fc, up to its ')'. A quoted
+// name does not select the syntax of an SQL function.
+func (p *parser) parseCallArgs(fc *FuncCall, quoted bool) error {
 	switch {
-	case fc.Schema == "" && isSpecialFunc(fc.Name):
+	case fc.Schema == "" && !quoted && isSpecialFunc(fc.Name):
 		return p.parseSpecialArgs(fc)
 	case p.tokType() == TokenStar:
 		p.advance()
@@ -774,21 +1050,60 @@ func (p *parser) parseCallArgs(fc *FuncCall) error {
 		return nil
 	}
 	fc.Distinct = p.acceptKw(kwDistinct)
-	p.acceptWord("variadic")
-	var err error
-	fc.Args, err = p.parseVariadicArgs()
-	if err != nil {
-		return err
+	if !fc.Distinct {
+		p.acceptKw(kwAll)
 	}
-	// Aggregate ORDER BY: array_agg(x ORDER BY y DESC).
-	if p.isKw(kwOrder) {
-		p.advance()
-		if !p.acceptKw(kwBy) {
-			return p.errf(p.cur(), "expected BY after ORDER")
+	parse := p.parseCallArg
+	if fc.Name == "row" {
+		parse = p.parseValue // An UPDATE can assign a row with DEFAULT in it.
+	}
+	base := len(p.scratch.exprs)
+	for {
+		fc.Variadic = p.acceptWord("variadic")
+		e, err := parse()
+		if err != nil {
+			return err
 		}
-		fc.OrderBy, err = p.parseOrderList()
+		p.scratch.exprs = append(p.scratch.exprs, e)
+		// VARIADIC marks the last argument.
+		if fc.Variadic || !p.acceptType(TokenComma) {
+			break
+		}
 	}
+	fc.Args = p.popExprs(base)
+	if p.isKw(kwOrder) {
+		return p.parseCallOrder(fc)
+	}
+	return nil
+}
+
+// parseCallOrder parses the ORDER BY in the arguments of an aggregate:
+// array_agg(x ORDER BY y DESC).
+func (p *parser) parseCallOrder(fc *FuncCall) error {
+	p.advance() // ORDER
+	if !p.acceptKw(kwBy) {
+		return p.errf(p.cur(), "expected BY after ORDER")
+	}
+	var err error
+	fc.OrderBy, err = p.parseOrderList()
 	return err
+}
+
+// parseCallArg parses one function argument. A named argument, name => value or
+// name := value, becomes a BinaryExpr with the name as a ColumnRef on the left.
+func (p *parser) parseCallArg() (Expr, error) {
+	next := p.peek()
+	named := next.Type == TokenAssign || (next.Type == TokenOp && next.Val == "=>")
+	if !named || (p.tokType() != TokenIdent && p.tokType() != TokenKeyword) {
+		return p.parseExpr()
+	}
+	name := p.newColumnRef([]string{identText(p.advance())})
+	op := p.advance().Val
+	value, err := p.parseExpr()
+	if err != nil {
+		return nil, err
+	}
+	return p.newBinary(op, name, value), nil
 }
 
 // parseWithinGroup parses the rest of WITHIN GROUP (ORDER BY ...).
@@ -836,28 +1151,9 @@ func (p *parser) parseFilter() (Expr, error) {
 	return pred, nil
 }
 
-// parseVariadicArgs parses a function argument list allowing a VARIADIC marker
-// before any argument. Named-argument syntax (name => value) parses as an
-// ordinary "=>" operator expression and needs no special handling here.
-func (p *parser) parseVariadicArgs() ([]Expr, error) {
-	base := len(p.scratch.exprs)
-	for {
-		p.acceptWord("variadic")
-		e, err := p.parseExpr()
-		if err != nil {
-			return nil, err
-		}
-		p.scratch.exprs = append(p.scratch.exprs, e)
-		if !p.acceptType(TokenComma) {
-			break
-		}
-	}
-	return p.popExprs(base), nil
-}
-
 func (p *parser) parseWindowSpec() (*WindowDef, error) {
 	// OVER window_name — a reference to a named WINDOW definition.
-	if p.tokType() == TokenIdent {
+	if isName(&p.toks[p.pos]) {
 		return &WindowDef{Ref: identText(p.advance())}, nil
 	}
 	if _, err := p.expectType(TokenLParen, "'(' or window name after OVER"); err != nil {
@@ -976,24 +1272,13 @@ func (p *parser) parseFrame(mode string) (*WindowFrame, error) {
 // parseFrameBound parses one frame endpoint: UNBOUNDED PRECEDING/FOLLOWING,
 // CURRENT ROW, or "N PRECEDING/FOLLOWING".
 func (p *parser) parseFrameBound() (FrameBound, error) {
-	if identIs(p.cur(), "unbounded") {
-		p.advance()
-		if identIs(p.cur(), "preceding") {
-			p.advance()
-			return FrameBound{Kind: FrameUnboundedPreceding}, nil
-		}
-		if identIs(p.cur(), "following") {
-			p.advance()
-			return FrameBound{Kind: FrameUnboundedFollowing}, nil
-		}
-		return FrameBound{}, p.errf(p.cur(), "expected PRECEDING or FOLLOWING after UNBOUNDED")
-	}
-	if identIs(p.cur(), "current") {
-		p.advance()
-		if !identIs(p.cur(), "row") {
-			return FrameBound{}, p.errf(p.cur(), "expected ROW after CURRENT")
-		}
-		p.advance()
+	// UNBOUNDED and CURRENT can also be names in an offset expression.
+	switch {
+	case p.acceptWords("unbounded", "preceding"):
+		return FrameBound{Kind: FrameUnboundedPreceding}, nil
+	case p.acceptWords("unbounded", "following"):
+		return FrameBound{Kind: FrameUnboundedFollowing}, nil
+	case p.acceptWords("current", "row"):
 		return FrameBound{Kind: FrameCurrentRow}, nil
 	}
 	// N PRECEDING / N FOLLOWING
@@ -1012,71 +1297,15 @@ func (p *parser) parseFrameBound() (FrameBound, error) {
 	return FrameBound{}, p.errf(p.cur(), "expected PRECEDING or FOLLOWING in frame bound")
 }
 
-// parseTypeName parses a single-token type name plus optional precision and
-// array suffix, e.g. int, varchar(255), numeric(10,2), text[].
-func (p *parser) parseTypeName() (string, error) {
-	t := p.cur()
-	if t.Type != TokenIdent && t.Type != TokenKeyword {
-		return "", p.errf(t, "expected a type name")
-	}
-	p.advance()
-	name := strings.ToLower(t.Val)
-	if p.tokType() != TokenLParen && p.tokType() != TokenLBracket {
-		return name, nil
-	}
-	var b strings.Builder
-	b.WriteString(name)
-	if p.tokType() == TokenLParen {
-		b.WriteByte('(')
-		p.advance()
-		first := true
-		for p.tokType() != TokenRParen && !p.atEOF() {
-			if !first {
-				b.WriteByte(',')
-			}
-			first = false
-			b.WriteString(p.advance().Val)
-			p.acceptType(TokenComma)
-		}
-		if _, err := p.expectType(TokenRParen, "')' in type modifier"); err != nil {
-			return "", err
-		}
-		b.WriteByte(')')
-	}
-	for p.tokType() == TokenLBracket {
-		p.advance()
-		p.acceptType(TokenRBracket)
-		b.WriteString("[]")
-	}
-	return b.String(), nil
-}
-
 // numberKind classifies a numeric literal as int or float.
 func numberKind(raw string) LiteralKind {
+	if len(raw) > 1 && raw[0] == '0' && isBasePrefix(raw[1]) {
+		return LitInt // 0x1E is not a float
+	}
 	for i := range len(raw) {
 		if c := raw[i]; c == '.' || c == 'e' || c == 'E' {
 			return LitFloat
 		}
 	}
 	return LitInt
-}
-
-// unquoteString strips the surrounding quotes from a SQL string literal and
-// collapses doubled quotes. Dollar-quoted bodies are returned verbatim.
-func unquoteString(raw string) string {
-	// Strip a string-literal prefix (E'...', B'...', X'...').
-	if len(raw) >= 2 && isStringPrefix(raw[0]) && raw[1] == '\'' {
-		raw = raw[1:]
-	}
-	if len(raw) >= 2 && raw[0] == '\'' {
-		return strings.ReplaceAll(raw[1:len(raw)-1], "''", "'")
-	}
-	if len(raw) >= 2 && raw[0] == '$' {
-		// $tag$ body $tag$ — strip both tags
-		if i := strings.IndexByte(raw[1:], '$'); i >= 0 {
-			tag := raw[:i+2]
-			return raw[len(tag) : len(raw)-len(tag)]
-		}
-	}
-	return raw
 }
