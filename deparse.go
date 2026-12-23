@@ -3,6 +3,7 @@ package pgparse
 import (
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Deparse renders an AST node back to SQL text. It is deterministic and its
@@ -16,14 +17,34 @@ import (
 // Deparse assumes an acyclic tree, as produced by Parse; it does not guard
 // against cycles in a hand-constructed AST.
 func Deparse(n Node) string {
-	var d deparser
+	d, ok := deparserPool.Get().(*deparser)
+	if !ok {
+		d = new(deparser)
+	}
 	d.node(n)
-	return d.b.String()
+	out := string(d.b)
+	if cap(d.b) <= maxPooledText {
+		d.b = d.b[:0]
+		deparserPool.Put(d)
+	}
+	return out
 }
 
-type deparser struct{ b strings.Builder }
+// deparserPool recycles output buffers, so that the only allocation of a
+// Deparse call is its result.
+//
+// A pool is shared by design: one per call would never reuse a buffer.
+var deparserPool = sync.Pool{New: func() any { //nolint:gochecknoglobals // See above.
+	return new(deparser)
+}}
 
-func (d *deparser) ws(s string) { d.b.WriteString(s) }
+// maxPooledText is the largest output buffer, in bytes, that goes back to the
+// pool.
+const maxPooledText = 1 << 16
+
+type deparser struct{ b []byte }
+
+func (d *deparser) ws(s string) { d.b = append(d.b, s...) }
 
 func (d *deparser) node(n Node) {
 	switch x := n.(type) {

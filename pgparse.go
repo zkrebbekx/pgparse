@@ -23,15 +23,18 @@ import (
 	"sync"
 )
 
-// tokBufPool recycles the token backing array across parses. The token slice is
-// pure scratch: the AST copies out the strings it keeps (identText / unquote),
-// so no Token value escapes a single Parse call and the buffer is safe to reuse.
+// parserPool recycles parsers with their token and scratch buffers. Both are
+// pure scratch: the AST holds strings and nodes, never a Token or a part of a
+// buffer, so nothing in the pool is reachable from a returned result.
 //
 // A pool is shared by design: one per call would never reuse a buffer.
-var tokBufPool = sync.Pool{New: func() any { //nolint:gochecknoglobals // See above.
-	b := make([]Token, 0, 64)
-	return &b
+var parserPool = sync.Pool{New: func() any { //nolint:gochecknoglobals // See above.
+	return new(parser)
 }}
+
+// maxPooledTokens is the largest token buffer that goes back to the pool, so
+// that one very large input does not hold its buffer in memory.
+const maxPooledTokens = 1 << 14
 
 // ParseResult holds the statements produced from one input string.
 type ParseResult struct {
@@ -62,26 +65,30 @@ func Parse(sql string) (res *ParseResult, err error) {
 // parseInternal does the real work without the panic guard, so the fuzz target
 // can surface any panic as a test failure rather than masking it.
 func parseInternal(sql string) (*ParseResult, error) {
-	bufp, ok := tokBufPool.Get().(*[]Token)
+	p, ok := parserPool.Get().(*parser)
 	if !ok {
-		bufp = new([]Token)
+		p = new(parser)
 	}
-	toks, err := NewLexer(sql).tokenizeInto((*bufp)[:0])
-	// toks may have been reallocated to a larger backing array by append; keep
-	// whichever array we ended with so the pool retains the grown capacity.
 	defer func() {
-		*bufp = toks[:0]
-		tokBufPool.Put(bufp)
+		if cap(p.toks) <= maxPooledTokens {
+			p.reset()
+			parserPool.Put(p)
+		}
 	}()
+	var err error
+	p.src = sql
+	if p.toks == nil {
+		p.toks = make([]Token, 0, min(len(sql), MaxInputBytes)/4+8)
+	}
+	p.toks, err = NewLexer(sql).tokenizeInto(p.toks[:0])
 	if err != nil {
 		return nil, err
 	}
-	p := newParser(sql, toks)
-	stmts, err := p.parseStatements()
+	res, err := p.parseStatements()
 	if err != nil {
 		return nil, err
 	}
-	return &ParseResult{Stmts: stmts}, nil
+	return res, nil
 }
 
 // ParseOne parses a SQL string that must contain exactly one statement and

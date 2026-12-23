@@ -63,7 +63,7 @@ func isSpecialFunc(name string) bool {
 // It is used for the non-reserved words that appear inside special functions
 // (from, for, placing) which the lexer treats as ordinary identifiers.
 func identIs(t Token, s string) bool {
-	return t.Type == TokenIdent && strings.EqualFold(t.Val, s)
+	return t.Type == TokenIdent && wordEqual(t.Val, s)
 }
 
 // parseSpecialArgs parses the keyword-delimited argument grammar of the SQL
@@ -98,13 +98,13 @@ func (p *parser) parseExtractArgs() ([]Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []Expr{&Literal{Kind: LitString, Val: strings.ToLower(field.Val)}, src}, nil
+	return []Expr{p.newLiteral(LitString, strings.ToLower(field.Val)), src}, nil
 }
 
 // parsePositionArgs parses position(substr IN string). The needle is parsed
 // below comparison level so it does not swallow the IN.
 func (p *parser) parsePositionArgs() ([]Expr, error) {
-	needle, err := p.parseOtherOp()
+	needle, err := p.parseBinary(precOther)
 	if err != nil {
 		return nil, err
 	}

@@ -33,7 +33,7 @@ func (p *parser) parseInsert(with []*CTE) (*InsertStmt, error) {
 			return nil, err
 		}
 		ins.Rows = rows
-	case p.isKw(kwSelect) || p.isKw(kwWith) || p.isKw(kwValues) || p.cur().Type == TokenLParen:
+	case p.isKw(kwSelect) || p.isKw(kwWith) || p.isKw(kwValues) || p.tokType() == TokenLParen:
 		sel, err := p.parseSelect()
 		if err != nil {
 			return nil, err
@@ -66,16 +66,16 @@ func (p *parser) parseValuesRows() ([][]Expr, error) {
 		if _, err := p.expectType(TokenLParen, "'(' before VALUES row"); err != nil {
 			return nil, err
 		}
-		var row []Expr
+		base := len(p.scratch.exprs)
 		for {
 			if p.acceptKw(kwDefault) {
-				row = append(row, &Literal{Kind: LitString, Val: "DEFAULT"})
+				p.scratch.exprs = append(p.scratch.exprs, p.newLiteral(LitString, "DEFAULT"))
 			} else {
 				e, err := p.parseExpr()
 				if err != nil {
 					return nil, err
 				}
-				row = append(row, e)
+				p.scratch.exprs = append(p.scratch.exprs, e)
 			}
 			if !p.acceptType(TokenComma) {
 				break
@@ -84,7 +84,7 @@ func (p *parser) parseValuesRows() ([][]Expr, error) {
 		if _, err := p.expectType(TokenRParen, "')' after VALUES row"); err != nil {
 			return nil, err
 		}
-		rows = append(rows, row)
+		rows = append(rows, p.popExprs(base))
 		if !p.acceptType(TokenComma) {
 			break
 		}
@@ -234,7 +234,7 @@ func (p *parser) parseAssignments() ([]Assignment, error) {
 }
 
 func (p *parser) parseAssignment() (Assignment, error) {
-	if p.cur().Type == TokenLParen {
+	if p.tokType() == TokenLParen {
 		return p.parseMultiAssignment()
 	}
 	// The target is a column, possibly with a subscript or field indirection
