@@ -3,6 +3,7 @@ package pgparse
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -50,6 +51,12 @@ func FuzzParse(f *testing.F) {
 			if b, err := os.ReadFile(filepath.Clean(file)); err == nil {
 				f.Add(string(b))
 			}
+		}
+	}
+
+	if b, err := os.ReadFile("testdata/utility.sql"); err == nil {
+		for sql := range strings.Lines(string(b)) {
+			f.Add(sql)
 		}
 	}
 

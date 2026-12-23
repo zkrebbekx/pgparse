@@ -6,6 +6,39 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+Every statement of the PostgreSQL 18 grammar now has a full tree. Of the 69,231
+valid statements in the PostgreSQL 18 source, pgparse accepts 69,229, and none of
+them is a `RawStmt`. In v1.6.1, 28,806 were. The new API is additive.
+
+### Changed
+- **Statements that were a `RawStmt` now have their own types.** Code that finds
+  `SET`, `COPY`, `GRANT`, `MERGE` or `CREATE FUNCTION` through a `RawStmt` must
+  use the new type, such as `SetStmt` or `CopyStmt`. A statement that does not
+  match the grammar is still a `RawStmt`.
+- `DropStmt.Object` has more values, and `CreateTableStmt`, `CreateViewStmt`,
+  `CreateIndexStmt`, `AlterTableStmt` and `DropStmt` have more fields. The old
+  fields keep their values. `DropStmt.Names` has the tables, views, indexes and
+  sequences, and `DropStmt.Objects` has the other objects.
+- `Walk` visits the statements inside `EXPLAIN`, `PREPARE`, `DECLARE`, `COPY`,
+  `CREATE RULE`, `CREATE SCHEMA` and a `BEGIN ATOMIC` body, with their tables.
+- `Classify` returns `ClassTransaction` for `PREPARE TRANSACTION`, not
+  `ClassReadOnly`. `Mutates` is false for both.
+- `Parse` takes the same time for a query. A DDL script takes about twice the time,
+  0.7 µs for each statement, because it has full trees.
+
+### Added
+- 88 statement types for DDL, access, session and maintenance statements,
+  `MERGE`, and the types that they use, such as `ObjectRef`, `Signature`, `Role`
+  and `Option`.
+- `Assignment.Targets`, for a multi-column `SET` with a subscript or a field:
+  `SET (a[1], b.c) = (1, 2)`.
+- `testdata/utility.sql` has at least one statement for each form of the grammar.
+  CI checks that PostgreSQL builds the same tree from the output of `Deparse`.
+
+### Fixed
+- A function body in `BEGIN ATOMIC ... END` stays in one statement. A semicolon in
+  the body divided it before.
+
 ## [1.6.1] — 2026-12-24
 
 The AST, the `Deparse` output and the error messages do not change.

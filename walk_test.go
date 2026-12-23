@@ -106,6 +106,11 @@ func TestWalkMatchesReflection(t *testing.T) {
 				}
 			}
 		}
+		for _, sql := range utilityCorpus() {
+			s, err := ParseOne(sql)
+			So(err, ShouldBeNil)
+			stmts = append(stmts, s)
+		}
 		Convey("When each one is walked", func() {
 			different := 0
 			kinds := map[reflect.Type]bool{}

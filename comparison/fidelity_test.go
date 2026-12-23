@@ -1,7 +1,10 @@
 package comparison
 
 import (
+	"encoding/json"
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,7 +26,7 @@ func TestTreeEquality(t *testing.T) {
 			}
 			full++
 			want, got := pgTree(sql), pgTree(out)
-			if want != got && !sameMeaning(sql) {
+			if want != got && !sameMeaning(sql) && normalTree(want) != normalTree(got) {
 				t.Errorf("%s: the parse tree changed\n  in:  %s\n  out: %s", f.name, sql, out)
 			}
 		}
@@ -52,10 +55,62 @@ func deparsed(sql string) (out string, ok bool) {
 // The tree changes, but the meaning does not:
 //   - COLLATION FOR (x) becomes a call of pg_collation_for.
 //   - A unary plus disappears.
-//   - The constraints of CREATE TABLE go after the columns.
 func sameMeaning(sql string) bool {
-	rewritten := regexp.MustCompile(`(?i)collation for|(=>|\()\s*\+\d|create temp table boolindex`)
+	rewritten := regexp.MustCompile(`(?i)collation for|(=>|\()\s*\+\d`)
 	return rewritten.MatchString(sql)
+}
+
+// normalTree returns the JSON tree without the differences that have no meaning:
+//   - The constraints of CREATE TABLE go after the columns.
+//   - DO accepts LANGUAGE on either side of the code.
+//   - The old COPY options such as CSV HEADER give a Boolean, and HEADER true
+//     gives a string.
+//   - jumble_args tells pg_stat_statements how to print a SET statement.
+func normalTree(tree string) string {
+	var v any
+	if json.Unmarshal([]byte(tree), &v) != nil {
+		return tree
+	}
+	normalize(v)
+	out, err := json.Marshal(v)
+	if err != nil {
+		return tree
+	}
+	return string(out)
+}
+
+func normalize(v any) {
+	switch x := v.(type) {
+	case []any:
+		for _, e := range x {
+			normalize(e)
+		}
+	case map[string]any:
+		for _, e := range x {
+			normalize(e)
+		}
+		delete(x, "jumble_args")
+		b, _ := x["Boolean"].(map[string]any)
+		if isTrue, _ := b["boolval"].(bool); isTrue {
+			delete(x, "Boolean")
+			x["String"] = map[string]any{"sval": "true"}
+		}
+		if elems, ok := x["tableElts"].([]any); ok {
+			slices.SortStableFunc(elems, func(a, b any) int { return elemRank(a) - elemRank(b) })
+		}
+		if do, ok := x["DoStmt"].(map[string]any); ok {
+			args, _ := do["args"].([]any)
+			slices.SortFunc(args, func(a, b any) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+		}
+	}
+}
+
+// elemRank returns 1 for a constraint in a table definition, and 0 for a column.
+func elemRank(elem any) int {
+	if m, ok := elem.(map[string]any); ok && m["Constraint"] != nil {
+		return 1
+	}
+	return 0
 }
 
 // pgTree returns PostgreSQL's parse tree of sql as JSON, without the positions

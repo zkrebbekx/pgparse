@@ -360,9 +360,9 @@ func TestExtendedFeatures(t *testing.T) {
 		Convey("When a utility statement is parsed", func() {
 			s, err := ParseOne("SET search_path TO public, app")
 			So(err, ShouldBeNil)
-			rs := as[*RawStmt](s)
-			So(rs.keyword, ShouldEqual, "SET")
-			So(rs.SQL, ShouldStartWith, "SET search_path")
+			set := as[*SetStmt](s)
+			So(set.Name, ShouldEqual, "search_path")
+			So(len(set.Values), ShouldEqual, 2)
 		})
 
 		Convey("When INSERT ... ON CONFLICT ... WHERE is parsed", func() {

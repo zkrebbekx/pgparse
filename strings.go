@@ -206,3 +206,120 @@ func (d *deparser) writeString(l *Literal) {
 	d.ws(strings.ReplaceAll(l.Val, "'", "''"))
 	d.char('\'')
 }
+
+// decodeEscapes returns the value of the body of an E'...' literal. ok is false
+// for an escape that PostgreSQL rejects.
+func decodeEscapes(body string) (s string, ok bool) {
+	if strings.IndexByte(body, '\\') < 0 {
+		return body, true
+	}
+	var b strings.Builder
+	b.Grow(len(body))
+	for i := 0; i < len(body); i++ {
+		if body[i] != '\\' {
+			b.WriteByte(body[i])
+			continue
+		}
+		i++
+		if i == len(body) {
+			return "", false
+		}
+		n, valid := decodeEscape(&b, body[i:])
+		if !valid {
+			return "", false
+		}
+		i += n - 1
+	}
+	return b.String(), utf8.ValidString(b.String())
+}
+
+// decodeEscape writes the value of the escape at the start of s, which is the
+// text after the backslash. It returns the length of the escape.
+func decodeEscape(b *strings.Builder, s string) (n int, ok bool) {
+	switch s[0] {
+	case 'b':
+		b.WriteByte('\b')
+	case 'f':
+		b.WriteByte('\f')
+	case 'n':
+		b.WriteByte('\n')
+	case 'r':
+		b.WriteByte('\r')
+	case 't':
+		b.WriteByte('\t')
+	case 'v':
+		b.WriteByte('\v')
+	case 'x':
+		n = escapeDigits(s[1:], 2, isHexDigit)
+		if n == 0 {
+			b.WriteByte('x')
+			return 1, true
+		}
+		return n + 1, writeByteEscape(b, s[1:n+1], 16)
+	case '0', '1', '2', '3', '4', '5', '6', '7':
+		n = escapeDigits(s, 3, func(c byte) bool { return c >= '0' && c <= '7' })
+		return n, writeByteEscape(b, s[:n], 8)
+	case 'u', 'U':
+		return decodeUnicodeEscape(b, s)
+	default:
+		b.WriteByte(s[0])
+	}
+	return 1, true
+}
+
+// escapeDigits returns how many of the first limit bytes of s are digits.
+func escapeDigits(s string, limit int, digit func(byte) bool) int {
+	n := 0
+	for n < min(limit, len(s)) && digit(s[n]) {
+		n++
+	}
+	return n
+}
+
+// writeByteEscape writes the byte with the given digits. A zero byte is not
+// valid. PostgreSQL drops the high bits of an octal escape.
+func writeByteEscape(b *strings.Builder, digits string, base int) bool {
+	v, err := strconv.ParseUint(digits, base, 16)
+	c := byte(v & 0xFF)
+	b.WriteByte(c)
+	return err == nil && c != 0
+}
+
+// decodeUnicodeEscape writes the character of uXXXX or UXXXXXXXX. A surrogate
+// pair needs two escapes.
+func decodeUnicodeEscape(b *strings.Builder, s string) (n int, ok bool) {
+	r, n := codePoint(s)
+	if utf16.IsSurrogate(r) && n < len(s) && s[n] == '\\' {
+		low, size := codePoint(s[n+1:])
+		r = utf16.DecodeRune(r, low)
+		n += 1 + size
+		if r == utf8.RuneError {
+			return n, false
+		}
+	}
+	if r == 0 || !utf8.ValidRune(r) {
+		return n, false
+	}
+	b.WriteRune(r)
+	return n, true
+}
+
+// codePoint reads uXXXX or UXXXXXXXX at the start of s, and returns the code
+// point and its length in bytes. The code point is 0 when s starts with neither.
+func codePoint(s string) (r rune, n int) {
+	size := 0
+	switch {
+	case strings.HasPrefix(s, "u"):
+		size = 4
+	case strings.HasPrefix(s, "U"):
+		size = 8
+	}
+	if size == 0 || escapeDigits(s[1:], size, isHexDigit) != size {
+		return 0, 0
+	}
+	v, err := strconv.ParseUint(s[1:1+size], 16, 32)
+	if err != nil || v > utf8.MaxRune {
+		return 0, 0
+	}
+	return rune(v), 1 + size
+}

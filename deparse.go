@@ -58,16 +58,8 @@ func (d *deparser) node(n Node) {
 		d.update(x)
 	case *DeleteStmt:
 		d.del(x)
-	case *CreateTableStmt:
-		d.createTable(x)
-	case *CreateViewStmt:
-		d.createView(x)
-	case *CreateIndexStmt:
-		d.createIndex(x)
-	case *DropStmt:
-		d.drop(x)
-	case *AlterTableStmt:
-		d.alter(x)
+	case utilityStmt:
+		x.deparse(d)
 	case *RawStmt:
 		d.ws(x.SQL)
 	case *WindowDef:
@@ -188,7 +180,7 @@ func (d *deparser) selectCore(s *SelectStmt) {
 		}
 		d.tableName(s.Into)
 	}
-	d.tableList(" FROM ", s.From)
+	d.tableList(sqlFromClause, s.From)
 	d.clause(" WHERE ", s.Where)
 	if len(s.GroupBy) > 0 {
 		d.ws(" GROUP BY ")
@@ -403,7 +395,7 @@ func (d *deparser) update(s *UpdateStmt) {
 	d.target(s.Table)
 	d.ws(" SET ")
 	d.assignments(s.Set)
-	d.tableList(" FROM ", s.From)
+	d.tableList(sqlFromClause, s.From)
 	if s.Where != nil {
 		d.ws(" WHERE ")
 		d.expr(s.Where)
@@ -428,9 +420,10 @@ func (d *deparser) assignments(as []Assignment) {
 		if i > 0 {
 			d.ws(", ")
 		}
-		if len(a.Columns) > 0 {
+		if len(a.Columns)+len(a.Targets) > 0 {
 			d.char('(')
 			d.identList(a.Columns)
+			d.exprList(a.Targets)
 			d.ws(") = ")
 			if len(a.Values) > 0 {
 				d.char('(')

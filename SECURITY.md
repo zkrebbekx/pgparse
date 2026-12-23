@@ -38,8 +38,8 @@ pgparse parses SQL text into an AST. It is designed to be safe to run on
   memory-amplifying input that packs many nodes into few bytes).
 - It holds no shared mutable state and is safe for concurrent use.
 
-**Not in scope:** pgparse is **not a security control**. It parses a pragmatic
-subset of PostgreSQL and is not the authoritative parser, and its read/write
+**Not in scope:** pgparse is **not a security control**. It is not
+the authoritative parser, and its read/write
 classification (`Mutates`/`Classify`) is purely syntactic — it cannot see side
 effects inside functions (e.g. `SELECT nextval('s')`). Do not use pgparse as the
 sole authority for SQL firewalling, read-only gating, or access control; enforce

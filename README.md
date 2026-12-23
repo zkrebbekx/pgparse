@@ -32,10 +32,10 @@ It exists to fill the gap between the two common options:
 | WebAssembly builds of `libpg_query` | Pure Go to *call*, but the wasm runtime allocates a large linear memory region **on startup** for every instance. |
 | **pgparse** | Hand-written scanner + recursive-descent parser. Pure Go, zero deps, no startup allocation, low per-parse allocation. |
 
-`pgparse` targets a **pragmatic, high-coverage subset** of PostgreSQL DML rather
-than the entire grammar — see [Coverage](#coverage). If you need every Postgres
-node exactly, use `pg_query_go`. If you need to parse the SQL that real apps
-actually write, fast, with no cgo, this is for you.
+`pgparse` builds a typed tree for the whole PostgreSQL 18 grammar: the queries,
+the DML, the DDL and the utility statements — see [Coverage](#coverage). If you
+need the exact `pg_query` node tree, use `pg_query_go`. If you want to parse
+PostgreSQL fast, with no cgo, this is for you.
 
 Requires **Go 1.26+**. Zero runtime dependencies (`goconvey` is a test-only dep).
 
@@ -113,12 +113,22 @@ toks, _ := pgparse.Tokenize("SELECT 1 + 2")
 - `UPDATE` — single and multi-column `SET (a, b) = (v1, v2)` / `= (SELECT ...)`,
   `FROM`, `WHERE`, `RETURNING`
 - `DELETE` — `USING`, `WHERE`, `RETURNING`
-- **DDL** — `CREATE TABLE` (column + table constraints: `PRIMARY KEY`,
-  `NOT NULL`, `UNIQUE`, `DEFAULT`, `CHECK`, `REFERENCES`/`FOREIGN KEY`,
-  `IF NOT EXISTS`, `TEMP`), `CREATE [OR REPLACE] VIEW`, `CREATE [UNIQUE] INDEX`
-  (`USING`, partial `WHERE`, `DESC`), `DROP TABLE/VIEW/INDEX` (`IF EXISTS`,
-  `CASCADE`), `ALTER TABLE` (`ADD`/`DROP COLUMN`, `ADD`/`DROP CONSTRAINT`,
-  `ALTER COLUMN … TYPE`/`SET`/`DROP DEFAULT`/`NOT NULL`, `RENAME`)
+- `MERGE` — all `WHEN` clauses, `RETURNING`, and `MERGE` in a CTE
+- **Tables, views and indexes** — `CREATE`/`ALTER`/`DROP TABLE` with every
+  constraint, partitions, `INHERITS`, `LIKE`, generated and identity columns,
+  storage options; `CREATE TABLE AS`; views, materialized views and foreign
+  tables; indexes with operator classes, `INCLUDE` and `WITH`
+- **Functions and code** — `CREATE FUNCTION`/`PROCEDURE` (a body in `BEGIN ATOMIC`
+  is a list of parsed statements), aggregates, triggers, event triggers, rules
+  (with parsed actions), `DO`, `CALL`, languages, casts and transforms
+- **Other objects** — types, domains, sequences, schemas, extensions, operators
+  and operator classes, collations, text search, statistics, policies, foreign
+  data, publications, subscriptions, databases and tablespaces
+- **Access** — roles, `GRANT`/`REVOKE`, default privileges, `COMMENT`,
+  `SECURITY LABEL`
+- **Session and maintenance** — transactions, `SET`/`SHOW`/`RESET`, `PREPARE`,
+  `EXECUTE`, cursors, `COPY`, `EXPLAIN`, `VACUUM`, `ANALYZE`, `CLUSTER`,
+  `REINDEX`, `TRUNCATE`, `LOCK`, `LISTEN`/`NOTIFY`
 - Query features — `VALUES` lists (standalone, in `FROM`, as set-op operands),
   set-returning functions in `FROM` (`WITH ORDINALITY`), `LATERAL` and `NATURAL`
   joins, `GROUP BY` `ROLLUP`/`CUBE`/`GROUPING SETS`, `ORDER BY … USING`,
@@ -126,10 +136,10 @@ toks, _ := pgparse.Tokenize("SELECT 1 + 2")
 - Expression extras — quantified `op ANY`/`ALL (array | subquery)`, `ARRAY[…]`
   and `ARRAY(subquery)`, `IS [NOT] DISTINCT FROM`, row/tuple constructors, the
   full open operator class (geometric, range, text-search operators)
-- **Utility & admin statements** (`SET`, `SHOW`, `COPY`, `GRANT`/`REVOKE`,
-  `ANALYZE`, `VACUUM`, `EXPLAIN`, transaction control, `TRUNCATE`, `COMMENT`,
-  `CREATE TYPE`/`SEQUENCE`/`FUNCTION`/…, and DDL options pgparse does not model)
-  are recognised and validated as `RawStmt` — leading keyword plus verbatim text
+
+A statement that starts with a known word but does not match the grammar becomes
+a `RawStmt`: the leading keyword and the text. A new PostgreSQL version can add
+such a statement, so handle `RawStmt` in a type switch.
 
 **Expressions**
 
@@ -154,13 +164,11 @@ toks, _ := pgparse.Tokenize("SELECT 1 + 2")
   (`XMLELEMENT`, `XMLTABLE`, …). The special keywords are text in
   `FuncCall.Keywords`, and the arguments are normal expressions
 
-**Not modelled (use `pg_query_go`):**
+**Not modelled:**
 
-- `MERGE`, `GRANT`, `COPY`, PL/pgSQL bodies, many `ALTER` forms, and other
-  utility statements. They parse as a `RawStmt`: the leading keyword and the
-  text.
-- A function name with a catalog, such as `db.schema.f()`.
-- The exact `pg_query` node tree.
+- The code in a string, such as a PL/pgSQL body. The tree has its text.
+- A function name with a catalog in an expression, such as `db.schema.f()`.
+- The exact `pg_query` node tree (use `pg_query_go`).
 
 pgparse is more lenient than PostgreSQL. It accepts some statements that
 PostgreSQL rejects, so do not use it to check that SQL is valid.
@@ -196,15 +204,15 @@ r2.Mutates()    // false  (r2.ReadOnly() == true)
 > **Not a security boundary.** Classification is purely syntactic, so it cannot
 > see side effects inside functions — `SELECT nextval('s')` and
 > `SELECT writes_rows()` are reported read-only because they *look* like reads.
-> pgparse also parses a subset of PostgreSQL and is not the authoritative parser.
+> pgparse is not the authoritative parser either.
 > Use `Mutates` as a hint; gate real writes with server-side controls (read-only
 > roles, `default_transaction_read_only`, a read-replica connection).
 
 `Classify(stmt)` gives the finer category — `ClassReadOnly`, `ClassWrite`
 (INSERT/UPDATE/DELETE, TRUNCATE, MERGE, data-modifying CTEs, `SELECT … INTO`),
 `ClassDDL` (CREATE/ALTER/DROP, GRANT, …), `ClassTransaction`
-(BEGIN/COMMIT/ROLLBACK/SAVEPOINT — non-mutating), or `ClassUtility` (recognised
-admin statements whose effect is not modelled, treated as possibly-writing).
+(BEGIN/COMMIT/ROLLBACK/SAVEPOINT — non-mutating), or `ClassUtility`
+(statements that can write, such as COPY, CALL and DO).
 Data-modifying CTEs (`WITH x AS (UPDATE …) SELECT …`) are detected as writes,
 and `EXPLAIN` is treated as possibly-mutating because `EXPLAIN ANALYZE` executes
 its argument. `SELECT … FOR UPDATE` is classified read-only — it locks rows but
@@ -236,7 +244,7 @@ go test -fuzz=FuzzParse -fuzztime=30s
 
 The suite is BDD (goconvey), race-tested for concurrency, round-trips every
 parse through the deparser, and drives the full PostgreSQL regression corpus
-through parse → classify → deparse → re-parse — **~93% statement coverage**
+through parse → classify → deparse → re-parse — **~96% statement coverage**
 (`go test -cover`).
 
 ## Completeness vs other Go parsers
@@ -278,18 +286,17 @@ it, which removes psql meta-commands and the statements that must fail.
 The two others repeat a name in `RETURNING WITH (OLD AS o, …, OLD AS o)`.
 PostgreSQL rejects them too, but after its parser.
 
-**"Accepted" does not always mean a full tree.** pgparse builds a typed AST for
-40,423 of these statements (58%): the queries, the DML and the core DDL. It
-recognises the other 28,806 (`SET`, `COPY`, `GRANT`, `MERGE`,
-`CREATE FUNCTION`, partitioning, …) as a [`RawStmt`](ddl_ast.go): the leading
-keyword and the verbatim text. For a node tree of every statement, use
-`pg_query_go`.
+**Every accepted statement has a full tree.** None of the 69,229 statements is a
+[`RawStmt`](ddl_ast.go). In v1.6.1, 28,806 of them (42%) were.
 
-**The full trees lose nothing.** For each of the 40,423 statements, PostgreSQL
-builds the same parse tree from the output of `Deparse` as from the original
-text. Three rewrites change the tree but not the meaning: `COLLATION FOR (x)`
-becomes a function call, a unary `+` disappears, and table constraints go after
-the columns.
+**The trees lose nothing.** For each of the 69,229 statements, PostgreSQL builds
+the same parse tree from the output of `Deparse` as from the original text. The
+test ignores these differences, which do not change the meaning:
+
+- `COLLATION FOR (x)` becomes a function call, and a unary `+` disappears.
+- Table constraints go after the columns.
+- The language of `DO` goes before the code.
+- An option value `true` can become a word instead of a Boolean value.
 
 Reproduce with `make fullcorpus`. It downloads the PostgreSQL source. A
 [24-file subset](comparison/testdata/regress) is in this repository: pgparse
@@ -303,24 +310,25 @@ accepts all of its 8,420 statements, and GoSQLX accepts 94.2%.
 ### vs `pg_query_go`, in one place
 
 `pg_query_go` *is* the PostgreSQL parser (via cgo), so on coverage it is the
-100% baseline. The trade is everything else. Measured over the 5,933 regression
-statements that both engines accept and pgparse parses into a full AST:
+100% baseline. The trade is everything else. Measured over the 8,420 statements
+of the 24-file subset, with the DDL and the utility statements:
 
 | | pgparse | pg_query_go v18.1.0 |
 |---|--:|--:|
 | statements accepted (valid PG) | 99.997% | 100% |
-| statements with a full tree | 58% | 100% |
-| latency / statement | **~1.04 µs** | ~9.0 µs |
-| speedup | **~8.6×** | 1× |
-| Go memory / statement | **~1.0 KB** | ~2.9 KB |
-| Go allocations / statement | **~9** | ~58 |
+| statements with a full tree | 99.997% | 100% |
+| latency / statement | **~1.19 µs** | ~8.8 µs |
+| speedup | **~7.4×** | 1× |
+| Go memory / statement | **~1.0 KB** | ~2.7 KB |
+| Go allocations / statement | **~9** | ~55 |
 | cgo / C toolchain | none | required |
 
-`RawStmt` statements are excluded, so both sides do real parsing work. Memory
-and allocations count the Go heap only, not the C heap of `pg_query_go`. In
-short: `pg_query_go` for exhaustive fidelity; pgparse when you want most of the
-SQL real apps write, ~8.6× faster, with no cgo. On the TPC-H queries, pgparse is
-~12× faster.
+Memory and allocations count the Go heap only, not the C heap of `pg_query_go`.
+In short: `pg_query_go` for the exact PostgreSQL node tree; pgparse for a typed Go
+tree, ~7.4× faster, with no cgo. On the TPC-H queries, pgparse is ~12× faster.
+
+> The page of v1.6.1 gave ~8.6×, for 5,933 statements. That set left out the
+> statements that were a `RawStmt`. The queries in it are not slower now.
 
 > **Correction.** Versions of this page before v1.5.0 said that pgparse was ~18×
 > faster here and ~38× faster on TPC-H. Those figures were wrong. The benchmark
@@ -343,33 +351,33 @@ M1 Pro, one process per engine, the median of five runs of `make memcompare`:
 
 | engine | ns / statement | startup RSS | peak RSS |
 |---|--:|--:|--:|
-| **pgparse** | **~860** | **3 MB** | **17 MB** |
+| **pgparse** | **~1,290** | **3 MB** | **18 MB** |
 | GoSQLX v1.19 | ~2,140 | 5 MB | 19 MB |
-| pg_query_go v18 (cgo) | ~8,560 | 10 MB | 22 MB |
-| go-pgquery (wasm) | ~74,000 | 289 MB | 302 MB |
+| pg_query_go v18 (cgo) | ~8,510 | 10 MB | 22 MB |
+| go-pgquery (wasm) | ~74,500 | 290 MB | 303 MB |
 
 **8 concurrent workers**
 
 | engine | ns / statement | peak RSS |
 |---|--:|--:|
-| **pgparse** | **~386** | **24 MB** |
-| GoSQLX v1.19 | ~906 | 27 MB |
-| pg_query_go v18 (cgo) | ~2,100 | 27 MB |
-| go-pgquery (wasm) | ~22,300 | 309 MB |
+| **pgparse** | **~497** | **25 MB** |
+| GoSQLX v1.19 | ~899 | 26 MB |
+| pg_query_go v18 (cgo) | ~2,090 | 28 MB |
+| go-pgquery (wasm) | ~22,000 | 302 MB |
 
 This corpus includes the statements that an engine rejects, so its figures
 differ from the table above.
 
 **The wasm memory cost, and why pgparse avoids it.** WebAssembly linear memory
 can only *grow*: `memory.grow` never shrinks, and freed blocks are not returned
-to the OS. The wasm build also pays about **289 MB** at startup. Its memory under
+to the OS. The wasm build also pays about **290 MB** at startup. Its memory under
 concurrency is much better than it was: the June 2026 build peaks at about
 2.2 GB with 8 workers on this machine, and the December 2026 build at about
-309 MB.
+302 MB.
 
 pgparse is pure Go with no linear memory. Each parse allocates only its AST
 (tokens alias the input string — zero copy), and the garbage collector reclaims
-it. Peak memory with 8 workers is about 13× below the wasm build and slightly
+it. Peak memory with 8 workers is about 12× below the wasm build and slightly
 below the cgo binding.
 
 **Concurrency safety.** pgparse shares no mutable state between calls: the
@@ -394,22 +402,23 @@ Measured on Go 1.26.4 / arm64 (Apple M1 Pro, `go test -bench=. -benchmem`). Each
 TPC-H iteration handles all 22 queries:
 
 ```
-BenchmarkParse/simple-10       2010572      578 ns/op   69.16 MB/s     776 B/op     9 allocs/op
-BenchmarkParse/join-10          648663     1793 ns/op  138.29 MB/s    2304 B/op    12 allocs/op
-BenchmarkParse/cte_window-10    590155     1932 ns/op  158.91 MB/s    2457 B/op    18 allocs/op
-BenchmarkParse/expr_heavy-10    459724     2577 ns/op  100.87 MB/s    3057 B/op    22 allocs/op
-BenchmarkParse/insert-10        581167     1985 ns/op   97.22 MB/s    1793 B/op    25 allocs/op
-BenchmarkTokenize-10           1000000     1039 ns/op  238.76 MB/s    2304 B/op     1 allocs/op
-BenchmarkTPCHParse-10            14181    84684 ns/op                99944 B/op   478 allocs/op
-BenchmarkTPCHDeparse-10          58639    20251 ns/op                10940 B/op    24 allocs/op
-BenchmarkTPCHWalk-10            104962    11329 ns/op                    0 B/op     0 allocs/op
+BenchmarkParse/simple-10       2019957      582 ns/op   68.74 MB/s     776 B/op     9 allocs/op
+BenchmarkParse/join-10          675326     1806 ns/op  137.30 MB/s    2304 B/op    12 allocs/op
+BenchmarkParse/cte_window-10    613118     1938 ns/op  158.44 MB/s    2457 B/op    18 allocs/op
+BenchmarkParse/expr_heavy-10    469213     2591 ns/op  100.36 MB/s    3057 B/op    22 allocs/op
+BenchmarkParse/insert-10        603636     1992 ns/op   96.89 MB/s    1825 B/op    25 allocs/op
+BenchmarkTokenize-10           1000000     1045 ns/op  237.34 MB/s    2304 B/op     1 allocs/op
+BenchmarkTPCHParse-10            13909    86532 ns/op               100071 B/op   480 allocs/op
+BenchmarkTPCHDeparse-10          58310    20618 ns/op                10940 B/op    24 allocs/op
+BenchmarkTPCHWalk-10            104691    11382 ns/op                    0 B/op     0 allocs/op
 ```
 
 The depth and node-count guards that make `Parse` safe on untrusted input (see
 [Stability](#stability)) add no allocations.
 
-Against v1.6.0 on the same machine, `Parse` takes 16–21% less time on most queries
-and 8% less on an `INSERT`. `Deparse` takes 12% less.
+Against v1.6.1 on the same machine, the queries take the same time. A DDL script
+takes about twice the time, 0.7 µs for each statement, because each statement now
+has a full tree.
 
 Unlike cgo/wasm approaches, there is **no fixed startup memory cost** — a process
 that never parses pays nothing, and each parse allocates only its own AST. Low
@@ -431,15 +440,15 @@ around the real PostgreSQL parser. Apple M1 Pro (`make compare`):
 
 | Engine | ns / query | B / query | allocs / query |
 |---|--:|--:|--:|
-| **pgparse** | **~4,390** | **~4,540** | **~22** |
-| `pg_query_go` v18 | ~53,300 | ~17,900 | ~393 |
+| **pgparse** | **~4,440** | **~4,550** | **~22** |
+| `pg_query_go` v18 | ~53,900 | ~17,900 | ~393 |
 | **pgparse advantage** | **~12× faster** | **~3.9× less** | **~18× fewer** |
 
-`pg_query_go` does strictly *more* — it produces the full-fidelity PostgreSQL
-node tree for **every** statement kind. Its per-call cost includes the cgo
+`pg_query_go` produces the exact PostgreSQL node tree, with the position of each
+node. Its per-call cost includes the cgo
 boundary and protobuf (de)serialization of that tree, which is the real price a
-Go program pays to use it. pgparse trades exhaustive fidelity for a lean Go AST,
-no cgo, and the throughput above. Pick accordingly.
+Go program pays to use it. pgparse gives a lean Go AST instead, with
+no cgo and the throughput above. Pick accordingly.
 
 The comparison lives in a **separate module** (`comparison/`) so the root module
 never pulls in cgo. Reproduce:

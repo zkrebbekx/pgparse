@@ -2,11 +2,10 @@
 // and no WebAssembly runtime, so it imposes no per-process memory overhead at
 // startup and links cleanly into any Go program.
 //
-// It parses the PostgreSQL 18 query and DML grammar into a typed tree: SELECT,
-// INSERT, UPDATE and DELETE with the full expression grammar, and the core DDL.
-// It recognises the other statements, such as MERGE, COPY and GRANT, as a
-// [RawStmt] with the text. The result is an idiomatic, allocation-light Go AST
-// rather than a protobuf node tree.
+// It parses the PostgreSQL 18 grammar into a typed tree: the queries, the DML,
+// the DDL and the utility statements. A statement that starts with a known word
+// but does not match the grammar becomes a [RawStmt] with the text. The result is
+// an idiomatic, allocation-light Go AST rather than a protobuf node tree.
 //
 // Basic usage:
 //

@@ -67,7 +67,7 @@ jobs:
           cache-dependency-path: comparison/go.sum
       - name: tree equality
         working-directory: comparison
-        run: go test -count=1 -run='TestRegressCompleteness|TestTreeEquality' -v .
+        run: go test -count=1 -run='TestRegressCompleteness|TestTreeEquality|TestUtilityGrammar' -v .
 
   lint:
     name: lint (${{ matrix.module }})

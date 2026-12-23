@@ -988,7 +988,7 @@ func (p *parser) parseNameOrCall() (Expr, error) {
 		if len(parts) == 1 && p.typedLiteralAhead(parts[0]) && !first.quoted {
 			return p.parseTypedLiteral(start)
 		}
-		if parts[0] == "collation" && p.isWord("for") && p.peek().Type == TokenLParen {
+		if parts[0] == wordCollation && p.isWord("for") && p.peek().Type == TokenLParen {
 			return p.parseCollationFor()
 		}
 	case TokenLParen:
@@ -1273,9 +1273,9 @@ func (p *parser) frameMode(t token) (string, bool) {
 	}
 	switch strings.ToLower(p.text(&t)) {
 	case "rows":
-		return "ROWS", true
+		return sqlRows, true
 	case "range":
-		return "RANGE", true
+		return sqlRange, true
 	case "groups":
 		return "GROUPS", true
 	}
