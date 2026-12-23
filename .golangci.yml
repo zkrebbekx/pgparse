@@ -147,7 +147,7 @@ linters:
             - github.com/zkrebbekx/pgparse/comparison
             - github.com/zkrebbekx/pgparse/playground
             - github.com/ajitpratap0/GoSQLX
-            - github.com/pganalyze/pg_query_go/v6
+            - github.com/pganalyze/pg_query_go/v18
             - github.com/wasilibs/go-pgquery
         tests:
           list-mode: strict
@@ -159,7 +159,7 @@ linters:
             - github.com/zkrebbekx/pgparse/comparison
             - github.com/zkrebbekx/pgparse/playground
             - github.com/ajitpratap0/GoSQLX
-            - github.com/pganalyze/pg_query_go/v6
+            - github.com/pganalyze/pg_query_go/v18
             - github.com/smartystreets/goconvey
             - github.com/wasilibs/go-pgquery
     forbidigo:

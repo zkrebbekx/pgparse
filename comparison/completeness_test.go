@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/ajitpratap0/GoSQLX/pkg/gosqlx"
-	pgquery "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/pganalyze/pg_query_go/v18"
 	"github.com/zkrebbekx/pgparse"
 )
 
@@ -21,7 +21,7 @@ func safeParse(fn func(string) error, sql string) (ok bool) {
 }
 
 func ppParse(sql string) error  { _, err := pgparse.Parse(sql); return err }
-func pgParse(sql string) error  { _, err := pgquery.Parse(sql); return err }
+func pgParse(sql string) error  { _, err := pgquery.Parse(sql, pgquery.ParseDefault); return err }
 func gosParse(sql string) error { _, err := gosqlx.Parse(sql); return err }
 
 // feature is one labelled query and the engines' acceptance of it.

@@ -6,6 +6,30 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- **`Parse` takes 33–46% less time and makes 39–67% fewer allocations.** One
+  precedence-climbing loop replaces a chain of one function for each operator
+  level. Small AST nodes come from per-parse chunks of at most 32 nodes, and
+  lists have their exact size. A caller that keeps one small node keeps its
+  chunk in memory. The AST and the error messages do not change.
+- **`Tokenize` takes 34% less time** and makes one allocation. Upper-case
+  keywords do not allocate.
+- **`Walk` takes 93% less time.** It visits the same nodes in the same order, but
+  uses a type switch instead of reflection.
+- **`Deparse` takes 21% less time** and allocates only its result.
+- The comparison uses `pg_query_go` v18.1.0, GoSQLX v1.19.0 and the
+  `go-pgquery` build of 2026-12-22.
+
+### Fixed
+- **A long DDL script failed with "maximum nesting depth exceeded".** Each DDL
+  statement that fell back to a `RawStmt` could keep some of the depth budget, so
+  a script with about 1,000 of them failed on a flat statement. The fallback now
+  restores the depth.
+- **The published speed against `pg_query_go` was wrong.** The benchmark set
+  `CGO_CFLAGS`, which removed `-O2` from the C build of `pg_query_go`. The README
+  said ~38× (TPC-H) and ~18× (regression suite). With `-O2` and the latest
+  versions, the figures are ~10.7× and ~8.5×.
+
 ## [1.4.0] — 2026-12-22
 
 ### Changed

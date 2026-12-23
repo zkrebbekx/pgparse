@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	pgquery "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/pganalyze/pg_query_go/v18"
 	"github.com/zkrebbekx/pgparse"
 )
 

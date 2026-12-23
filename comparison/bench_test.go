@@ -16,7 +16,7 @@ import (
 	"slices"
 	"testing"
 
-	pgquery "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/pganalyze/pg_query_go/v18"
 	"github.com/zkrebbekx/pgparse"
 )
 
@@ -38,7 +38,7 @@ func loadCorpus(tb testing.TB) []string {
 		}
 		sql := string(b)
 		_, e1 := pgparse.Parse(sql)
-		_, e2 := pgquery.Parse(sql)
+		_, e2 := pgquery.Parse(sql, pgquery.ParseDefault)
 		if e1 == nil && e2 == nil {
 			qs = append(qs, sql)
 		}
@@ -68,7 +68,7 @@ func BenchmarkCorpus_pg_query_go(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		for _, q := range qs {
-			if _, err := pgquery.Parse(q); err != nil {
+			if _, err := pgquery.Parse(q, pgquery.ParseDefault); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -87,7 +87,7 @@ func TestReport(t *testing.T) {
 	}
 	pg := func() {
 		for _, q := range qs {
-			_, _ = pgquery.Parse(q)
+			_, _ = pgquery.Parse(q, pgquery.ParseDefault)
 		}
 	}
 
