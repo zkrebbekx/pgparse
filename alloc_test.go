@@ -172,7 +172,7 @@ func TestParseAllocations(t *testing.T) {
 
 func TestErrorAfterRawFallback(t *testing.T) {
 	Convey("Given a script with a syntax error after DDL that becomes a RawStmt", t, func() {
-		const sql = "CREATE TABLE p (id int) PARTITION BY RANGE (id);\nALTER TABLE p OWNER TO x;\nSELECT (1"
+		const sql = "CREATE TABLE p (id int) NEWOPTION;\nALTER TABLE p NEWACTION;\nSELECT (1"
 		Convey("When it is parsed", func() {
 			_, err := Parse(sql)
 			Convey("Then the error is a SyntaxError with its position", func() {

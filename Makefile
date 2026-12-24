@@ -13,14 +13,14 @@ bench:
 # pg_query_go's C code is compiled without optimization and runs 4-5x slower.
 compare:
 	cd comparison && go test -run=^$$ -bench=Corpus -benchmem -benchtime=2s
-	cd comparison && go test -run='TestReport|TestCompleteness|TestRegressCompleteness|TestTreeEquality' -v
+	cd comparison && go test -run='TestReport|TestCompleteness|TestRegressCompleteness|TestTreeEquality|TestUtilityGrammar' -v
 
 # The breadth and tree-equality tests over every .sql file in the PostgreSQL 18
 # source, about 69,000 valid statements. Needs the network for the first run.
 PG_COMMIT = 67af2a4ffea4363be24f9eaf895fffb98c306ce2
 PG_SOURCE ?= $(CURDIR)/comparison/.pgsource
 fullcorpus: $(PG_SOURCE)/$(PG_COMMIT)
-	cd comparison && PG_CORPUS=$< go test -count=1 -run='TestRegressCompleteness|TestTreeEquality' -v
+	cd comparison && PG_CORPUS=$< go test -count=1 -run='TestRegressCompleteness|TestTreeEquality|TestUtilityGrammar' -v
 
 $(PG_SOURCE)/$(PG_COMMIT):
 	mkdir -p $@.tmp

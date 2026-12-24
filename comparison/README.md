@@ -17,9 +17,13 @@ module needs only Go 1.26.
 - `TestRegressCompleteness` — breadth over a subset of the **PostgreSQL
   regression suite** ([`testdata/regress`](testdata/regress)): the share of the
   `pg_query_go`-valid statements that pgparse and GoSQLX also accept. Of 8,420
-  valid statements, pgparse accepts 100% and GoSQLX 94.2%.
+  valid statements, pgparse accepts 100%, all with
+  a full tree, and GoSQLX 94.2%.
 - `TestTreeEquality` — fidelity over the same files. PostgreSQL must build the
   same parse tree from `Deparse(Parse(sql))` as from `sql`. CI runs this test.
+- `TestUtilityGrammar` — the same check for
+  [`../testdata/utility.sql`](../testdata/utility.sql), which has one statement for
+  each form of DDL and utility statement. No statement may become a `RawStmt`.
 - `make fullcorpus` (from the root) runs both tests over all `.sql` files in the
   PostgreSQL 18 source: 69,231 valid statements. `PG_CORPUS` selects another
   directory.
@@ -57,6 +61,6 @@ allocation summary plus the speedup.
 
 `pg_query_go` produces the full PostgreSQL node tree for every statement kind;
 its cost includes the cgo crossing and protobuf (de)serialization of that tree.
-pgparse parses the queries, the DML and the core DDL into a lean Go AST. The benchmark reflects
-the real cost of obtaining a usable parse tree in Go from each — not a claim
+pgparse parses the same statements into a lean Go AST. The benchmark reflects the
+real cost of obtaining a usable parse tree in Go from each — not a claim
 that the two produce equivalent output.

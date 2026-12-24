@@ -38,6 +38,9 @@ func funcKeyword(kw keyword) bool {
 // wordTable starts the "TABLE name" query.
 const wordTable = "table"
 
+// wordCollation starts COLLATION FOR (expr).
+const wordCollation = "collation"
+
 // isName reports whether t can be a column, table or alias name.
 func isName(t *token) bool {
 	return t.Type == TokenIdent || nameKeyword(t.kw)
@@ -63,9 +66,9 @@ func valueFunc(w string) bool {
 // function.
 func reservedWord(w string) bool {
 	switch w {
-	case "analyse", "analyze", "asymmetric", "authorization", "binary", "both",
-		"check", "collate", "collation", "column", "concurrently", "constraint",
-		"deferrable", "fetch", "for", "foreign", "freeze", "grant", "initially",
+	case wordAnalyse, wordAnalyze, "asymmetric", "authorization", "binary", "both",
+		"check", "collate", wordCollation, "column", "concurrently", "constraint",
+		"deferrable", "fetch", "for", "foreign", "freeze", wordGrant, "initially",
 		"isnull", "lateral", "leading", "natural", "notnull", "only", "overlaps",
 		"placing", "primary", "references", "similar", "symmetric", "table",
 		"tablesample", "to", "trailing", "unique", "variadic", "verbose", "window",
@@ -87,6 +90,20 @@ func syntaxFunc(w string) bool {
 		return true
 	}
 	return isSpecialFunc(w)
+}
+
+// typeWord reports whether the lowercase word w is a type or a special function
+// in PostgreSQL's grammar, so that a function with that name needs quotes. The
+// words are the col_name_keyword list of gram.y.
+func typeWord(w string) bool {
+	switch w {
+	case "between", "bigint", "bit", "boolean", "char", "character", "dec", "decimal",
+		"exists", "float", "inout", "int", "integer", "interval", "national", "nchar",
+		"none", "numeric", "out", "precision", "real", "setof", "smallint", wordTime,
+		wordTimestamp, "values", "varchar", "xmlconcat":
+		return true
+	}
+	return syntaxFunc(w)
 }
 
 // isWordAt reports whether the token n places after the current one is the

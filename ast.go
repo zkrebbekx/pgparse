@@ -159,6 +159,10 @@ type Assignment struct {
 	Value   Expr     // single value, or a row subquery for the multi-column form
 	Columns []string // multi-column targets (nil for the single form)
 	Values  []Expr   // multi-column values aligned with Columns
+
+	// Targets replaces Columns when one of the targets has a subscript or a field:
+	// (tags[1], name) = (...).
+	Targets []Expr
 }
 
 // DeleteStmt is DELETE FROM ... .

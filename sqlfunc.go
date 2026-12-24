@@ -131,7 +131,7 @@ func (a *callArgs) accept(words ...string) bool {
 func upperWord(w string) string {
 	switch w {
 	case "from":
-		return "FROM"
+		return sqlFrom
 	case "for":
 		return "FOR"
 	case "in":
@@ -350,7 +350,7 @@ func defaultKeywords(f *FuncCall) []string {
 	}
 	switch f.Name {
 	case fnExtract:
-		return []string{"", "FROM"}
+		return []string{"", sqlFrom}
 	case fnPosition:
 		return []string{"", "IN"}
 	}

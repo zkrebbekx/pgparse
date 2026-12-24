@@ -48,7 +48,7 @@ func (p *parser) parseInsert(with []*CTE) (*InsertStmt, error) {
 func (p *parser) parseInsertSource(ins *InsertStmt) error {
 	switch {
 	case p.acceptWords("overriding", "user", "value"):
-		ins.Overriding = "USER"
+		ins.Overriding = sqlUser
 	case p.acceptWords("overriding", "system", "value"):
 		ins.Overriding = "SYSTEM"
 	case p.acceptKw(kwDefault):
@@ -345,14 +345,13 @@ func (p *parser) parseAssignment() (Assignment, error) {
 // parseMultiAssignment parses "(a, b) = (v1, v2)", "(a, b) = (SELECT ...)" or
 // "(a, b) = ROW(...)".
 func (p *parser) parseMultiAssignment() (Assignment, error) {
-	cols, err := p.parseNameList()
+	a, err := p.parseMultiTarget()
 	if err != nil {
 		return Assignment{}, err
 	}
 	if !p.acceptType(TokenEq) {
 		return Assignment{}, p.errf(p.cur(), "expected '=' after column list")
 	}
-	a := Assignment{Columns: cols}
 	if p.tokType() != TokenLParen {
 		a.Value, err = p.parseExpr()
 		return a, err
@@ -377,6 +376,32 @@ func (p *parser) parseMultiAssignment() (Assignment, error) {
 	}
 	if _, err := p.expectType(TokenRParen, "')' after value list"); err != nil {
 		return Assignment{}, err
+	}
+	return a, nil
+}
+
+// parseMultiTarget parses the target list of a multi-column assignment.
+func (p *parser) parseMultiTarget() (Assignment, error) {
+	start := p.pos
+	cols, err := p.parseNameList()
+	if err == nil {
+		return Assignment{Columns: cols}, nil
+	}
+	// One of the targets can have a subscript or a field.
+	p.pos = start
+	var a Assignment
+	for p.advance(); ; p.advance() { // ( or ,
+		target, targetErr := p.parsePostfix()
+		if targetErr != nil {
+			return a, err
+		}
+		a.Targets = append(a.Targets, target)
+		if p.tokType() != TokenComma {
+			break
+		}
+	}
+	if !p.acceptType(TokenRParen) {
+		return a, err
 	}
 	return a, nil
 }

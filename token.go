@@ -195,7 +195,7 @@ func lookupKeyword[T string | []byte](lower T) keyword { //nolint:funlen // A fl
 		return kwThen
 	case "else":
 		return kwElse
-	case "end":
+	case wordEnd:
 		return kwEnd
 	case "cast":
 		return kwCast
@@ -239,7 +239,7 @@ func lookupKeyword[T string | []byte](lower T) keyword { //nolint:funlen // A fl
 		return kwValues
 	case "update":
 		return kwUpdate
-	case "set":
+	case wordSet:
 		return kwSet
 	case "delete":
 		return kwDelete

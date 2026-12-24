@@ -130,8 +130,8 @@ func BenchmarkTPCHWalk(b *testing.B) {
 	}
 }
 
-// BenchmarkScript parses a long script of DDL that becomes RawStmt. The time for
-// each statement must not depend on the length of the script.
+// BenchmarkScript parses a long script of DDL. The time for each statement
+// must not depend on the length of the script.
 func BenchmarkScript(b *testing.B) {
 	const pair = "ALTER TABLE public.accounts OWNER TO admin;\nCREATE TABLE p (id int) PARTITION BY RANGE (id);\n"
 	for _, n := range []int{100, 10000} {

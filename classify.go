@@ -44,24 +44,57 @@ func Classify(s Stmt) StmtClass {
 		return ClassWrite
 	case *DeleteStmt:
 		return ClassWrite
-	case *CreateTableStmt, *CreateViewStmt, *CreateIndexStmt, *DropStmt, *AlterTableStmt:
-		return ClassDDL
 	case *RawStmt:
 		return rawClass(strings.ToLower(x.keyword))
+	case utilityStmt:
+		if c, ok := x.(classedStmt); ok {
+			return c.class()
+		}
+		return ClassDDL
 	}
 	return ClassUtility
 }
 
+// classedStmt is a utility statement that is not DDL.
+type classedStmt interface{ class() StmtClass }
+
+func (*TransactionStmt) class() StmtClass    { return ClassTransaction }
+func (*SetStmt) class() StmtClass            { return ClassReadOnly }
+func (*ResetStmt) class() StmtClass          { return ClassReadOnly }
+func (*ShowStmt) class() StmtClass           { return ClassReadOnly }
+func (*SetConstraintsStmt) class() StmtClass { return ClassReadOnly }
+func (*PrepareStmt) class() StmtClass        { return ClassReadOnly }
+func (*DeallocateStmt) class() StmtClass     { return ClassReadOnly }
+func (*DeclareCursorStmt) class() StmtClass  { return ClassReadOnly }
+func (*FetchStmt) class() StmtClass          { return ClassReadOnly }
+func (*CloseStmt) class() StmtClass          { return ClassReadOnly }
+func (*ListenStmt) class() StmtClass         { return ClassReadOnly }
+func (*UnlistenStmt) class() StmtClass       { return ClassReadOnly }
+func (*LoadStmt) class() StmtClass           { return ClassReadOnly }
+func (*DiscardStmt) class() StmtClass        { return ClassReadOnly }
+func (*CheckpointStmt) class() StmtClass     { return ClassReadOnly }
+func (*LockStmt) class() StmtClass           { return ClassReadOnly }
+func (*VacuumStmt) class() StmtClass         { return ClassReadOnly }
+func (*ReturnStmt) class() StmtClass         { return ClassReadOnly }
+func (*TruncateStmt) class() StmtClass       { return ClassWrite }
+func (*MergeStmt) class() StmtClass          { return ClassWrite }
+func (*ExplainStmt) class() StmtClass        { return ClassUtility }
+func (*CopyStmt) class() StmtClass           { return ClassUtility }
+func (*ExecuteStmt) class() StmtClass        { return ClassUtility }
+func (*CallStmt) class() StmtClass           { return ClassUtility }
+func (*DoStmt) class() StmtClass             { return ClassUtility }
+func (*NotifyStmt) class() StmtClass         { return ClassUtility }
+
 // Mutates reports whether the statement changes data or schema based on its
-// syntax. Pure reads return false; INSERT/UPDATE/DELETE, DDL, and unmodelled
-// utility statements return true.
+// syntax. Pure reads return false; INSERT/UPDATE/DELETE/MERGE, DDL, and the
+// utility statements that can write, such as COPY and CALL, return true.
 //
 // It is a best-effort hint, not a security boundary. Classification is purely
 // syntactic, so it cannot see side effects hidden inside functions: a SELECT
 // that calls a volatile or writing function — for example SELECT nextval('s')
 // or SELECT my_function_that_writes() — is reported read-only. Likewise pgparse
-// parses a subset of PostgreSQL and is not the authoritative parser, so its view
-// of a statement can differ from how the server executes it.
+// is not the authoritative parser, so its view of a statement can differ from how
+// the server executes it.
 //
 // Do not rely on Mutates alone to gate writes or route traffic. Pair it with
 // server-side controls (read-only roles, default_transaction_read_only, a
@@ -87,7 +120,7 @@ func hasModifyingCTE(ctes []*CTE) bool {
 }
 
 // Mutates reports whether any statement in the result changes data or schema
-// (or might, for unmodelled utility statements). A nil result is read-only.
+// (or might, for utility statements such as COPY and CALL). A nil result is read-only.
 func (r *ParseResult) Mutates() bool {
 	if r == nil {
 		return false
@@ -103,7 +136,7 @@ func (r *ParseResult) ReadOnly() bool { return !r.Mutates() }
 func rawClass(w string) StmtClass {
 	switch w {
 	case "create", "alter", "drop":
-		// CREATE, ALTER and DROP of an object that pgparse does not model.
+		// CREATE, ALTER and DROP that do not match the grammar.
 		return ClassDDL
 	}
 	class, _ := utilityClass(w)
@@ -111,21 +144,20 @@ func rawClass(w string) StmtClass {
 }
 
 // utilityClass returns the class of a utility or administrative statement
-// that starts with the lowercase word w. pgparse recognises such a statement
-// and validates its extent, but keeps it as a RawStmt. ok is false when w does
+// that starts with the lowercase word w. ok is false when w does
 // not start one.
 func utilityClass(w string) (class StmtClass, ok bool) {
 	switch w {
-	case "begin", "start", "commit", "end", "rollback", "abort", "savepoint",
+	case "begin", "start", "commit", wordEnd, "rollback", "abort", "savepoint",
 		"release":
 		return ClassTransaction, true
 	// The words below neither change data nor schema.
-	case "show", "set", "reset", wordFetch, "move", "close", "declare",
+	case "show", wordSet, "reset", wordFetch, wordMove, "close", "declare",
 		"listen", "unlisten", "discard", "checkpoint", "deallocate", "prepare",
-		"lock", "analyze", "analyse", "vacuum", "load":
+		"lock", wordAnalyze, wordAnalyse, "vacuum", "load":
 		return ClassReadOnly, true
 	// The words below change schema or catalog state.
-	case "comment", "grant", "revoke", "reindex", "cluster", "refresh",
+	case "comment", wordGrant, "revoke", "reindex", "cluster", "refresh",
 		"security", "import", "reassign":
 		return ClassDDL, true
 	case "truncate", "merge":

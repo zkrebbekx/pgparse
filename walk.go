@@ -33,9 +33,10 @@ func Walk(n Node, fn func(Node) bool) {
 	if w.children(n) {
 		return
 	}
-	// The typed walk covers every node in this package. A type from another
-	// package can implement Node when it embeds one of them: scan its value for
-	// descendant nodes by reflection, without revisiting n itself.
+	// The typed walk covers the expressions, the queries and the common DDL. For
+	// every other statement, scan the fields for descendant nodes by reflection,
+	// without revisiting n itself. This also covers a type from another package
+	// that embeds a node.
 	if rv.Kind() == reflect.Pointer {
 		rv = rv.Elem()
 	}
@@ -45,9 +46,8 @@ func Walk(n Node, fn func(Node) bool) {
 // walker visits the children of a node.
 type walker func(Node) bool
 
-// children visits the children of n, and reports whether n is a node type of
-// this package. It has one case for each type, and exhaustive checks that none
-// is missing.
+// children visits the children of n, and reports whether it knows the type of n.
+// TestWalkMatchesReflection checks that no field is missing.
 func (w walker) children(n Node) bool { //nolint:funlen // See above.
 	switch x := n.(type) {
 	case *ColumnRef, *CurrentOfExpr, *Literal, *Param, *Star:
@@ -145,32 +145,32 @@ func (w walker) children(n Node) bool { //nolint:funlen // See above.
 	case *RawStmt:
 		// A raw statement keeps its text only.
 	case *CreateTableStmt:
-		w.names(x.Table)
-		for i := range x.Columns {
-			w.column(&x.Columns[i])
-		}
-		for i := range x.Constraints {
-			w.constraint(&x.Constraints[i])
-		}
+		w.createTable(x)
 	case *CreateViewStmt:
 		w.names(x.Name)
 		w.selects(x.Select)
 	case *CreateIndexStmt:
 		w.names(x.Table)
-		for i := range x.Columns {
-			w.exprs(x.Columns[i].Expr)
-		}
+		w.indexElems(x.Columns)
 		w.exprs(x.Where)
+		w.indexElems(x.Include)
 	case *DropStmt:
 		w.names(x.Names...)
+		for _, o := range x.Objects {
+			w.object(o)
+		}
 	case *AlterTableStmt:
 		w.names(x.Table)
 		for i := range x.Actions {
 			a := &x.Actions[i]
 			w.column(&a.Column)
 			w.constraint(a.Constraint)
-			w.exprs(a.Default)
+			w.exprs(a.Default, a.Expression)
+			w.names(a.Table)
+			w.bound(a.Bound)
 		}
+	case utilityStmt:
+		return false
 	default:
 		return false
 	}
@@ -218,18 +218,69 @@ func (w walker) frame(f *WindowFrame) {
 	}
 }
 
+func (w walker) createTable(s *CreateTableStmt) {
+	w.names(s.Table)
+	for i := range s.Columns {
+		w.column(&s.Columns[i])
+	}
+	for i := range s.Constraints {
+		w.constraint(&s.Constraints[i])
+	}
+	for i := range s.Likes {
+		w.names(s.Likes[i].Table)
+	}
+	w.names(s.PartitionOf)
+	w.bound(s.Bound)
+	w.names(s.Inherits...)
+	if s.PartitionBy != nil {
+		w.indexElems(s.PartitionBy.Keys)
+	}
+}
+
 func (w walker) column(c *ColumnDef) {
 	for i := range c.Constraints {
 		cc := &c.Constraints[i]
 		w.exprs(cc.Default, cc.Check)
 		w.names(cc.RefTable)
+		w.exprs(cc.Expression)
 	}
 }
 
 func (w walker) constraint(c *TableConstraint) {
-	if c != nil {
-		w.exprs(c.Check)
-		w.names(c.RefTable)
+	if c == nil {
+		return
+	}
+	w.exprs(c.Check)
+	w.names(c.RefTable)
+	for i := range c.Exclusions {
+		w.exprs(c.Exclusions[i].Elem.Expr)
+	}
+	w.exprs(c.Where)
+}
+
+func (w walker) bound(b *PartitionBound) {
+	if b != nil {
+		w.exprs(b.In...)
+		w.exprs(b.From...)
+		w.exprs(b.To...)
+	}
+}
+
+func (w walker) indexElems(list []IndexElem) {
+	for i := range list {
+		w.exprs(list[i].Expr)
+	}
+}
+
+func (w walker) object(o *ObjectRef) {
+	w.names(o.Table)
+	if o.Signature == nil {
+		return
+	}
+	for _, args := range [][]FuncArg{o.Signature.Args, o.Signature.OrderBy} {
+		for i := range args {
+			w.exprs(args[i].Default)
+		}
 	}
 }
 
@@ -302,6 +353,7 @@ func (w walker) assignments(list []Assignment) {
 		a := &list[i]
 		w.exprs(a.Target, a.Value)
 		w.exprs(a.Values...)
+		w.exprs(a.Targets...)
 	}
 }
 

@@ -85,7 +85,7 @@ func (p *parser) parseTypeTail(b *strings.Builder, name string) error {
 		return err
 	}
 	switch name {
-	case "time", "timestamp":
+	case wordTime, wordTimestamp:
 		p.parseTimeZone(b)
 	case typeInterval:
 		return p.parseIntervalFields(b)
@@ -260,7 +260,7 @@ func (p *parser) parseArrayBound(b *strings.Builder) bool {
 // multi-word type name that starts with name, in front of a string literal.
 func (p *parser) typedLiteralAhead(name string) bool {
 	switch name {
-	case "time", "timestamp":
+	case wordTime, wordTimestamp:
 		return (p.isWord("with") || p.isWord("without")) && p.isWordAt(1, "time")
 	case "double", typeCharLong, typeChar, typeNChar, typeBit, typeNational:
 		return p.secondTypeWord(name) != ""

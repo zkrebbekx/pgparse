@@ -13,7 +13,8 @@ func (p *parser) startsClause(t *token) bool {
 	case len("for"):
 		return wordEqual(p.text(t), "for")
 	case len(wordFetch):
-		return wordEqual(p.text(t), wordFetch)
+		// GRANT follows a query in CREATE SCHEMA.
+		return wordEqual(p.text(t), wordFetch) || wordEqual(p.text(t), wordGrant)
 	case len("window"):
 		return wordEqual(p.text(t), "window")
 	case len("natural"):
@@ -83,7 +84,8 @@ func (p *parser) parseTablePrimary() (TableExpr, error) {
 		p.pos = start
 		return p.parseExprTable(lateral)
 	}
-	if len(parts) == 1 && valueFunc(name) && !p.toks[start].quoted {
+	isFunc := valueFunc(name) || name == wordCollation && p.isWord("for")
+	if len(parts) == 1 && isFunc && !p.toks[start].quoted {
 		p.pos = start
 		return p.parseExprTable(lateral)
 	}

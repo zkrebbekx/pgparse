@@ -16,7 +16,8 @@ type parser struct {
 	depth     int  // current AST depth (guards against stack overflow)
 	cteDepth  int  // number of CTE bodies around the current statement
 	nodes     int  // running count of expression atoms built (guards memory)
-	quiet     bool // errors are dropped, so do not build them; see ddlOrRaw
+	quiet     bool // errors are dropped, so do not build them; see orRaw
+	failed    bool // the statement does not match the grammar; see phrase.go
 
 	slabs   slabs   // node storage for this parse; dropped when it ends
 	scratch scratch // list stacks; kept for the next parse
@@ -211,14 +212,14 @@ func (p *parser) parseStatement() (Stmt, error) {
 	case p.isKw(kwDelete):
 		return p.parseDelete(with)
 	case p.isKw(kwCreate):
-		return p.parseCreate()
+		return p.orRaw(p.create)
 	case p.isKw(kwAlter):
-		return p.ddlOrRaw(p.parseAlter)
+		return p.orRaw(p.alter)
 	case p.isKw(kwDrop):
-		return p.ddlOrRaw(p.parseDrop)
+		return p.orRaw(p.drop)
 	}
-	if p.isUtilityStart(p.cur()) {
-		return p.parseRawStmt()
+	if word := p.firstWord(); word != "" {
+		return p.parseUtility(word, with)
 	}
 	return nil, p.errf(p.cur(), "expected a statement (SELECT/INSERT/UPDATE/DELETE/CREATE/ALTER/DROP)")
 }
@@ -244,13 +245,14 @@ func (p *parser) parseRawStmt() (Stmt, error) {
 	if startTok.kw == kwWith {
 		kw = strings.ToUpper(p.curText()) // WITH ... MERGE
 	}
-	depth := 0
+	depth, block := 0, 0
 scan:
 	for !p.atEOF() {
 		t := p.cur()
-		if depth == 0 && t.Type == TokenSemicolon {
+		if depth == 0 && block == 0 && t.Type == TokenSemicolon {
 			break
 		}
+		block = p.rawBlock(block)
 		switch t.Type {
 		case TokenLParen, TokenLBracket:
 			depth++
@@ -269,6 +271,23 @@ scan:
 	}
 	sql := strings.TrimSpace(p.src[startTok.pos:end])
 	return &RawStmt{keyword: kw, SQL: sql}, nil
+}
+
+// rawBlock returns the number of open BEGIN ATOMIC and CASE blocks after the
+// current token, where block is the number before it. A semicolon in the body of
+// an SQL function does not end the statement.
+func (p *parser) rawBlock(block int) int {
+	switch {
+	case block == 0:
+		if p.isWord("begin") && p.isWordAt(1, "atomic") {
+			return 1
+		}
+	case p.isWord("case"):
+		return block + 1
+	case p.isWord("end"):
+		return block - 1
+	}
+	return block
 }
 
 // parseWith parses a WITH [RECURSIVE] cte [, cte]* clause.
@@ -643,7 +662,7 @@ func (p *parser) parseInto(s *SelectStmt) error {
 	}
 	p.acceptWord(wordTable)
 	var err error
-	s.Into, err = p.parseObjectName()
+	s.Into, err = p.parseQualified()
 	return err
 }
 
@@ -830,7 +849,7 @@ func (p *parser) parseLockClause() (LockClause, error) {
 	switch {
 	case p.isKw(kwUpdate):
 		p.advance()
-		lc.Strength = "UPDATE"
+		lc.Strength = sqlUpdate
 	case p.isIdent("share"):
 		p.advance()
 		lc.Strength = "SHARE"
