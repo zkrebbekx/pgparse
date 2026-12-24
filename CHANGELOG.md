@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.7.0] — 2026-12-24
+
 Every statement of the PostgreSQL 18 grammar now has a full tree. Of the 69,231
 valid statements in the PostgreSQL 18 source, pgparse accepts 69,229, and none of
 them is a `RawStmt`. In v1.6.1, 28,806 were. The new API is additive.
@@ -352,7 +354,8 @@ First stable release. The public API is now covered by Semantic Versioning.
   subqueries, set operations, window functions, the scalar expression grammar,
   and an idiomatic typed AST. No cgo, no WebAssembly runtime.
 
-[Unreleased]: https://github.com/zkrebbekx/pgparse/compare/v1.6.1...HEAD
+[Unreleased]: https://github.com/zkrebbekx/pgparse/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/zkrebbekx/pgparse/compare/v1.6.1...v1.7.0
 [1.6.1]: https://github.com/zkrebbekx/pgparse/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/zkrebbekx/pgparse/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/zkrebbekx/pgparse/compare/v1.4.0...v1.5.0
